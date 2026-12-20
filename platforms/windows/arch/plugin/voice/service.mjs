@@ -16,7 +16,16 @@ import {numericSpeechSpan,numericReplyIntent,naturalNumericReplyKind} from './nu
 import {isWorkQuery,sentenceParts,spoken,streamReply,pronounceTerms} from './model.mjs';
 import {textHistory} from './history.mjs';
 
-const englishWords=new Set(readFileSync(new URL('./studio/zipvoice/english-words.txt',import.meta.url),'utf8').split(/\r?\n/));
+const englishWordsPath=new URL('./studio/zipvoice/english-words.txt',import.meta.url);
+function loadEnglishWords(){
+  const lines=readFileSync(englishWordsPath,'utf8').trimEnd().split(/\r?\n/);
+  if(!lines.every(word=>/^[a-z]+$/.test(word)))throw Error('tts-dictionary');
+  const words=new Set(lines);
+  // Match build-english.mjs: the generated table includes the 26 letters
+  // (used for unknown terms) plus at least 100,000 distinct entries.
+  if(words.size<100000||[...'abcdefghijklmnopqrstuvwxyz'].some(letter=>!words.has(letter)))throw Error('tts-dictionary');
+  return words;
+}
 const LOOPBACK=new Set(['127.0.0.1','::1','::ffff:127.0.0.1']);
 const LOOP_HOST=/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/;
 export const localOwner=(req,peer)=>peer?.principal?.kind==='owner'&&
@@ -63,7 +72,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
   }
 
   function open(ws){
-    let closed=false,receivedStart=false,ready=false,asr,tts,config,history;
+    let closed=false,receivedStart=false,ready=false,asr,tts,config,history,englishWords;
     let protocol=0;const epoch=randomUUID();
     let captureId=0,playbackId=0;
     const sense=senseLedger({timeoutMs:SENSE_DECODER_DEADLINE_MS}),senseDeadlines=new Map();
@@ -203,7 +212,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       activity?.controller.abort();activity=null;takePlaying();job=null;
       asr?.close();tts?.close();asr=tts=null;
       try{history?.close()}catch{}
-      clearDialogue();pendingUntil=0;echoes.length=0;history=null;config=null;
+      clearDialogue();pendingUntil=0;echoes.length=0;history=null;config=null;englishWords=null;
       if(owner?.socket===ws)owner=null;
     }
     function close(){
@@ -715,6 +724,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         config=configureWake(m);const invalid=config.wakeHealth();if(invalid)return fail(invalid);
         if(m.memory&&!config.memory)return fail('dsh-consent');
         if(m.journal&&!config.journal)return fail('journal');
+        if(!prepareSpeech())return;
         wake='arming';send('warming',{wake:true});bootKws();
       }catch{fail('engine-start')}
     }
@@ -722,6 +732,12 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       if(!['historyScope','memory','journal'].some(key=>Object.hasOwn(m,key)))return true;
       return m.historyScope===VOICE_HISTORY_SCOPE&&m.memory===true&&m.mode==='model'&&m.consent===true&&
         (!Object.hasOwn(m,'journal')||m.journal===true)&&(!Object.hasOwn(m,'history')||m.history===false);
+    }
+    function prepareSpeech(){
+      // Do not load voice assets at plugin registration or on an unauthorized request.
+      // Manual/wake setup must fail before starting workers if pronunciation is unavailable.
+      try{englishWords=loadEnglishWords();return true}
+      catch{fail('tts-dictionary');return false}
     }
     function start(m){
       receivedStart=true;clearTimeout(early);
@@ -737,6 +753,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         const invalid=config.health();if(invalid)return fail(invalid);
         if(m.memory&&!config.memory)return fail('dsh-consent');
         if(m.journal&&!config.journal)return fail('journal');
+        if(!prepareSpeech())return;
         if(!config.memory&&m.history!==false)history=createHistory(config.history);
         send('warming',{model:config.model});
         bootTimer=later(()=>fail('engine-timeout'),startupMs);
