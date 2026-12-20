@@ -36,10 +36,23 @@ node tools/windows/fetch-win-inputs.mjs verify $cache --only=onnxruntime-win-x64
 | ASR | [Sherpa SenseVoice INT8 2024-07-17](https://github.com/k2-fsa/sherpa/blob/master/docs/source/onnx/sense-voice/pretrained.rst)；展开到 `voice/asr`，保留许可证、tokens、README。权重授权另于软件许可证。 |
 | TTS | [Sherpa ZipVoice Distill INT8 和 Vocos](https://github.com/k2-fsa/sherpa/blob/master/docs/source/onnx/tts/zipvoice.rst)；展开到 `voice/studio/zipvoice`；保留 tokens、替换为生成 lexicon、提供 Vocos。上游预训练权重 [CC BY-NC](https://huggingface.co/k2-fsa/ZipVoice)，不作为仓库内容或商用安装包发布。 |
 | 参考输入 | [已批准公开的固定提交](https://github.com/DongyueHAN/vox-assistant-plugin/tree/8c4d0430e0e0e067e45133a95dba69650ae02005/assets/macos-voice) 下的 WAV/TXT/profile 与 Win r2 三文件逐字节相同，放 `voice/studio`；无需重复上传。相同输入不保证不同系统的听感完全相同。 |
-| CMUdict | [上游字典和许可](https://github.com/cmusphinx/cmudict)；记录的输入字典 SHA `81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22`，LICENSE SHA `bd4ce8e44170a5f9f481310ca85c51de3c4f851a65e679b40e603b143bd3542a`。未锁上游 commit，不用 latest 冒充。确认相同输入字节后用 `node platforms/windows/build-english.mjs <dict> <license> <baseZipVoiceDir> <stageZipVoiceDir>` 生成 lexicon、english-words 并验证。 |
-| KWS、VAD | [Sherpa Mandarin Zipformer KWS](https://github.com/k2-fsa/sherpa/blob/master/docs/source/onnx/kws/pretrained_models/index.rst) 按冻结 SHA 选文件，保留许可证与通知，重命名到 `voice/kws-wenetspeech`；本地关键词配置另外生成，不取设备资料。Silero VAD [官方项目](https://github.com/snakers4/silero-vad) 的确切权重版本/下载点未锁；已知输入 SHA `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`，未验明不要替换冒充。 |
+| CMUdict | [上游字典和许可](https://github.com/cmusphinx/cmudict)；记录的输入字典 SHA `81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22`，LICENSE SHA `bd4ce8e44170a5f9f481310ca85c51de3c4f851a65e679b40e603b143bd3542a`。[固定上游提交](https://github.com/cmusphinx/cmudict/tree/74790861f652b15e4ac49015a90074ad62a27690)中的 cmudict.dict 与 LICENSE 各自同 SHA，不使用 latest。确认相同输入字节后用 `node platforms/windows/build-english.mjs <dict> <license> <baseZipVoiceDir> <stageZipVoiceDir>` 生成 lexicon、english-words 并验证。 |
+| KWS、VAD | [Sherpa Mandarin Zipformer KWS](https://github.com/k2-fsa/sherpa/blob/master/docs/source/onnx/kws/pretrained_models/index.rst) 按冻结 SHA 选文件，保留许可证与通知，重命名到 `voice/kws-wenetspeech`；本地关键词配置另外生成，不取设备资料。[Silero VAD 固定上游文件](https://github.com/snakers4/silero-vad/blob/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx)（MIT，2,204,103 B）与 r2 同一字节；SHA-256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`，未验明不要替换冒充。 |
 | WebSocket | 通过 npm 官方包仅取 `ws@8.23.2`（MIT，不执行包脚本），展开到 `vendor/ws`，含许可证；19 个文件由布局脚本逐份校验。 |
-| 宿主 | [DeepSeek Harness v0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)，按官方方式安装签名 Windows x64。先用独立测试配置加载插件，不修改既有日用配置。 |
+| 宿主 | [DeepSeek Windows x64 安装项](https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.4-win-x64.exe)，先按下面固定值验证文件和签名。先用独立测试配置加载插件，不修改既有日用配置。 |
+
+### 官方来源精确补录
+
+- **KWS 固定输入。** [官方 Sherpa KWS 说明](https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/)与 [WenetSpeech 3.3M 原归档](https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01.tar.bz2)是获取入口；[供应方固定 revision](https://modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/files?Revision=f360c3af05b218887669bf03d69d63042a1cd4e6)的四个文件元数据与 r2 逐项一致。归档 SHA 未证实，**按展开件逐个验**。归档中三个 `*-epoch-12-avg-2-chunk-16-left-64.int8.onnx` 分别重命名为下表文件；`keywords.txt` 属于项目输入，不是上游文件。
+
+  | 部署文件 | 字节 | SHA-256 |
+  | --- | ---: | --- |
+  | `encoder.int8.onnx` | 4,807,159 | `017af32f2c0138f931d05fbc009ee864295e910aff304f77d2f563815fc834fb` |
+  | `decoder.int8.onnx` | 181,025 | `fe53b8d6a07bc5373d1770649025a5a985c8fb3dab70323386a1b73aacba0546` |
+  | `joiner.int8.onnx` | 65,208 | `431de10b554f134ef8af320feea2db337e641290449a3d3f6cb6e5f5fd2c9c3d` |
+  | `tokens.txt` | 1,627 | `72316508d9119696145abc6f1f8cdc46287535c34e5ce7e595f845cb1499cf2e` |
+
+- **Windows 签名宿主。** [DeepSeek x64 更新源](https://download.deepseek.com/dsh-desk/feeds/win-x64/stable.yml)公布的 [DSH 0.3.0-rc.4 EXE](https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.4-win-x64.exe) 为 312,770,288 B；发布者 SHA-512 `bf5ef14186bcc44253f8c718ec3e0f266acc3bf473f91da1e38ee002d1026353953bc016875d2dcc5a8429cf48e375e18bbb94e6bf4c5e96b3c8664402196cd8`。本轮核了源与 HTTP 文件元数据，未下载或重新安装；下载后先验 SHA-512 及 Authenticode。GitHub RC.4 页面是代码／证明，不提供这个 EXE。
 
 ## 验证边界与交接
 
