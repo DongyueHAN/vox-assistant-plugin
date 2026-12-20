@@ -4,8 +4,9 @@
 
 ## 从源码验证
 
-从仓库根执行 `node scripts/check-development-source.mjs --platform=macos`，仅跑无宿主合成夹具与静态中性渲染检查。要比较 Han 的无媒体渲染，使用 [重建边界说明](repro/MAC-SOURCE-RECONSTRUCTION.md) 中的单独生成参数；不要将输出文件提交。复刻原界面要另外获得原图及提示音授权；默认输出不包含它们。
+从仓库根执行 `node scripts/check-development-source.mjs --platform=macos`，仅跑无宿主合成夹具与静态中性渲染检查。要比较 Han 的无媒体渲染，使用 [重建边界说明](repro/MAC-SOURCE-RECONSTRUCTION.md) 中的单独生成参数；不要将输出文件提交。默认输出不包含原媒体。已单独获准公开的两张共用图和三段 **Mac** 原提示音可按 [Mac 离线开发组包](../../../docs/macos-developer-assembly.md)可选验证；跳过外部媒体或只用两张图都不会伪装成原样成品。
 
+- `developer-assemble.py` 可在独立目录验证两份 arm64 工作器和渲染草稿；不执行工作器、不运行 DSH，输出的注册描述和包声明仅是模板。
 - `plugin/cordis.patch.yml` 保留源码的注册描述，不表示插件已可安装。
 - `repro/reviewed-worker/` 为实验工作器源码；`repro/cpal/` 是播放实现和历史依赖记录，不是已验证的便携运行时。
 - `repro/historical-assembler/` 是保留的旧组包源码和路径表，**此目录的副本不是可调用的现行工具**；旧目录布局、素材、签名宿主和隔离验证均不由该源码树提供。

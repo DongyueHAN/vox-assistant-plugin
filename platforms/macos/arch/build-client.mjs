@@ -6,7 +6,10 @@ const local=process.env.XIAOZI_ARCH_RENDER_ASSETS;
 const hashes=local?JSON.parse(readFileSync(resolve(local,'manifest.json'),'utf8')):null;
 const imageNames=['portrait.webp','mark.webp'];
 const cueNames=['wake-1.pcm','wake-2.pcm','wake-3.pcm'];
-const names=[...imageNames,...cueNames];
+const imageMode=process.env.XIAOZI_ARCH_RENDER_IMAGES_ONLY;
+if(imageMode!==undefined&&(imageMode!=='1'||!local))throw Error('invalid explicit images-only renderer mode');
+const imagesOnly=imageMode==='1';
+const names=imagesOnly?imageNames:[...imageNames,...cueNames];
 if(local&&(!hashes||Object.keys(hashes).sort().join()!==[...names].sort().join()))
   throw Error('invalid named renderer manifest');
 const readAsset=name=>{
@@ -23,7 +26,7 @@ const image=name=>{
     throw Error('invalid local WebP asset');
   return 'data:image/webp;base64,'+b.toString('base64');
 };
-const cues=local?cueNames.map(name=>{
+const cues=local&&!imagesOnly?cueNames.map(name=>{
   const b=readAsset(name);
   if(!b.length||b.length%2||b.length>144000)throw Error('invalid local s16le cue');
   return b.toString('base64');
