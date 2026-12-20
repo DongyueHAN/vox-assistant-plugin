@@ -23,4 +23,4 @@
 
 下载后用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath .\vocos_24khz.onnx` 等命令对照相应校验值，不符就不要替换。模型分别遵守各自许可，[ZipVoice Distill 权重](https://huggingface.co/k2-fsa/ZipVoice#4-license)非商业使用；仓库的源码 GPL 不授予模型许可。
 
-[已获准公开的固定参考音、台词和参数](https://github.com/DongyueHAN/vox-assistant-plugin/tree/8c4d0430e0e0e067e45133a95dba69650ae02005/assets/macos-voice)与 Win r2 三项逐字节一致。它们是合成输入，不是模型，也不是替代 SDK、运行库或宿主安装的材料。
+[已获准公开的固定参考音、台词和参数](https://github.com/DongyueHAN/vox-assistant-plugin/tree/00cf91dfeaf7419e1b2f0fc19965a831906ced17/assets/macos-voice)与 Win r2 三项逐字节一致。它们是合成输入，不是模型，也不是替代 SDK、运行库或宿主安装的材料。
