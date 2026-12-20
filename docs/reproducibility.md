@@ -34,3 +34,13 @@ node scripts/check-public-contract.mjs
 4. **在另一台干净机器独立重建。** 同一源码与输入清单生成并核对文件清单和校验；可重复构建不等于字节相同，只有两次独立结果匹配才记录字节一致。分开写无模型、离线合成、真实 DSH/设备、人工试听结果；未通过不打勾，不替换日用版。
 
 日常同步与验收记录见 [双端开发工作流](https://github.com/DongyueHAN/vox-assistant-plugin/blob/docs/dual-platform-workflow-20261220/docs/development-workflow.md)。
+
+## 4. 可选：Mac 只读输入预检
+
+在复现指南分支运行 `node tools/macos/mac-preflight-fixture.mjs` 可验证人工编造的输入用例，不下载或读取真实模型。对相邻的 Mac 审查源码检出运行 `node tools/macos/mac-preflight.mjs --source ../vox-macos-reviewed`，当前应明确报告缺少这三项：
+
+- `scripts/source-paths.json`
+- `platforms/macos/arch/assemble-local.py`
+- `platforms/macos/arch/runtime-paths.json`
+
+若团队已有经授权的本机输入目录，可以另加 `--inputs ../local-input-kit`。本地 `inputs.local.json` 分 `assets`、`renderer`、`headers` 三组为 27 个固定名称提供独立审核的 SHA-256；只列存在、缺失或不匹配，不生成内容，不将输入清单或资产纳入本仓库。校验所期待的 Apple Silicon、SDK 27.2（26B118）、Rust/Cargo 1.98.0 来自 Mac 基线的历史工具链；变更版本应重新核对。预检只检查布局和输入指纹，**不验证提交身份、不编译、不合成、不启动 DSH**；原生、Han 和诊断叠加配方未补齐仍报受阻。
