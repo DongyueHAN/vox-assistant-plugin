@@ -44,3 +44,11 @@ node scripts/check-public-contract.mjs
 - `platforms/macos/arch/runtime-paths.json`
 
 若团队已有经授权的本机输入目录，可以另加 `--inputs ../local-input-kit`。本地 `inputs.local.json` 分 `assets`、`renderer`、`headers` 三组为 27 个固定名称提供独立审核的 SHA-256；只列存在、缺失或不匹配，不生成内容，不将输入清单或资产纳入本仓库。校验所期待的 Apple Silicon、SDK 27.2（26B118）、Rust/Cargo 1.98.0 来自 Mac 基线的历史工具链；变更版本应重新核对。预检只检查布局和输入指纹，**不验证提交身份、不编译、不合成、不启动 DSH**；原生、Han 和诊断叠加配方未补齐仍报受阻。
+
+## 5. Mac 原生 SDK 与运行库：已确认来源、尚未完成重定位复现
+
+- Apple Silicon 历史封存环境：`aarch64-apple-darwin`、最低 macOS 11.0，Apple SDK 27.2（26B118）、Apple clang 21.0.0（clang-2100.4.1.1）、Rust/Cargo 1.98.0。请用 [Apple 官方 Command Line Tools 说明](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/)核对，不把当前最新版当作历史 pin。
+- [Sherpa 2.0.3 编译头](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.3/sherpa-onnx/c-api/c-api.h)与历史输入内容相同。官方 LF 为 186,217 B、SHA-256 `1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd`；历史组装器使用将 5,248 个 LF 仅转换为 CRLF 后的 191,465 B、SHA-256 `eb381cae3813f7eed54fef71f853eacaf214b84682e445519f3853500747bb6d`。
+- [ORT 1.17.3 编译头](https://github.com/microsoft/onnxruntime/blob/v1.17.3/include/onnxruntime/core/session/onnxruntime_c_api.h)是 206,358 B、SHA-256 `7e47eb78563da119f740dc0ddfda96800e779e0bcbd169a9a49e9c10746c4cd5`，声明 C API 17。**运行部署的 ORT 是 1.28.2**，不能据此拿 1.28.2 头替换历史编译头。
+- 官方 arm64 运行库归档候选：[Sherpa 2.0.3](https://github.com/k2-fsa/sherpa-onnx/releases/expanded_assets/v2.0.3) 的 `sherpa-onnx-v2.0.3-osx-arm64-shared-lib.tar.bz2`，SHA-256 `632ea83f617d9995f01a889cc61f19579e64b0964f67e84a3526a94a049d0c70`（选含 TTS 的共享库）；[ORT 1.28.2](https://github.com/microsoft/onnxruntime/releases/expanded_assets/v1.28.2) 的 `onnxruntime-osx-arm64-1.28.2.tgz`，SHA-256 `c4fceacfc53765d0869dc9180c31ec91054d149017a99d1e80ffe28dc79596de`。
+- 已识别历史 dylib 的运行版本和 `@loader_path` 布局；**还未证明上述官方归档经过相同路径重定位与签名即可还原部署文件**。Mac DSH 当前版本使用 RC.2；[官方发布说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/publishing/README.zh.md)的 latest 不是 RC.2 归档 pin，历史 DMG 确切下载地址和归档 SHA 尚待核实。
