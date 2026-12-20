@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import { resolve, join } from 'node:path';
 
 const releases = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/';
-const voice = 'https://raw.githubusercontent.com/DongyueHAN/vox-assistant-plugin/8c4d0430e0e0e067e45133a95dba69650ae02005/assets/macos-voice/';
+const voice = 'https://raw.githubusercontent.com/DongyueHAN/vox-assistant-plugin/00cf91dfeaf7419e1b2f0fc19965a831906ced17/assets/macos-voice/';
 const assets = [
   ['sherpa_onnx_core-2.0.3-py3-none-win_amd64.whl', 'https://files.pythonhosted.org/packages/86/60/267823e104a5856b38601784ae6ca388cd00f219b49c8e78de380ceb63b0/sherpa_onnx_core-2.0.3-py3-none-win_amd64.whl', '798ba3803b6461bac9eca5a7f3927f04e7a54173155e3f0479e6abd89bb4bc59', 20000000],
   ['onnxruntime-win-x64-1.28.2.zip', 'https://github.com/microsoft/onnxruntime/releases/download/v1.28.2/onnxruntime-win-x64-1.28.2.zip', 'c4eedd29489d5feca21866d054638416f3655bf6b18851b3b6b85c8313e95c35', 78620837],
