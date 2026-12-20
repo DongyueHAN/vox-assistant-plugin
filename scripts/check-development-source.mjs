@@ -41,6 +41,7 @@ try {
     run(['--check', output]);
   }
   if (platform === 'all' || platform === 'windows') {
+    run(['tests/windows-voice-dictionary.fixture.mjs']);
     const output = join(scratch, 'windows-preview.js');
     run(['tools/windows/render-neutral.mjs', 'platforms/windows/arch', output]);
     run(['--check', output]);
