@@ -1,16 +1,21 @@
 # Vox Assistant Plugin · 小紫
 
-用于协作开发 DSH（DeepSeek Harness）语音助手插件。此仓库同步可审查的源码、接口约定、合成测试用例和开发说明，不提供可直接使用的日用安装包。不同平台的候选必须独立验证，不能由一个平台的测试推断另一个平台已通过。
+DSH（DeepSeek Harness）语音助手插件的双端开发源码。这里是**开发用单仓**，不是可直接替换日用版本的安装包。
 
-## 目录
+## 开发入口
 
-- `contracts/`、`tests/`：共享的最小文本/语音行为契约与无模型测试。
-- `platforms/`：经独立评审逐步接入的 macOS / Windows 源码；源码存在不等于已经打包或实机验收。
+- Mac：`platforms/macos/arch/`，包含诊断版源代码、Han 历史叠加层、对应渲染片段、Rust/C 工作器和测试。
+- Windows：`platforms/windows/`、`tools/windows/`，包含 r2 的宿主及语音源码、Rust/C 工作器和中性预览、依赖校验入口。
+- 两端共享契约：`contracts/`、`tests/`。在 [Node.js 24.14.0](https://nodejs.org/download/release/v24.14.0/) 下执行：
+  ```sh
+  node scripts/check-development-source.mjs
+  ```
+  可传 `--platform=macos` 或 `--platform=windows`。这项检查验证共享契约、选定的源代码用例及无原图/提示音的渲染生成；不下载模型、不启动 DSH、不验证声音或完整原生链接。
 
-## 验证
+## 构建与复现
 
-使用带有内置测试运行器的 Node.js（建议 22+）运行 `node --test tests/*.test.mjs`。这些测试只验证开发契约和合成样例，不会启动 DSH、读取麦克风或验证真实听感。
+- [复现边界与 Mac 输入预检](docs/reproducibility.md)
+- [Windows 干净重建步骤](docs/windows-clean-rebuild.md)与[官方模型清单](docs/windows-models.md)
+- [双端工作流](docs/development-workflow.md)、[贡献说明](CONTRIBUTING.md)、[许可范围](NOTICE.md)
 
-## 协作与资源
-
-使用短期分支及 pull request。日用版、开发源码、离线合成、真实设备验收和发布结果分别记录。详见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [NOTICE.md](NOTICE.md)。项目代码使用 **GPL-3.0-only**，不因此授予任何第三方模型、角色图、参考声音或宿主程序的权利。此仓库不接收用户会话、设备配置、访问凭据、原始音频、模型权重或安装包。
+源码使用 GPL-3.0-only；外部宿主、模型、字典和媒体独立适用其各自许可。**模型、原角色图、提示音、二进制、安装包、个人配置或历史不在此树内。** [已获准公开的参考音三件](https://github.com/DongyueHAN/vox-assistant-plugin/tree/assets/reviewed-macos-reference/assets/macos-voice)保留在独立素材分支，按文档选用，不默认加入源码检出。两端完整的干净构建、真实宿主和人工试听需要独立验收。
