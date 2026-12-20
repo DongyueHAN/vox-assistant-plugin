@@ -1,23 +1,25 @@
-# 从干净克隆构建 Windows 小紫：开发预览和本地语音
+# Windows 小紫 r2：候选来源与历史构建证据
+
+**当前操作入口：[Windows 从零离线装配](windows-portable-rebuild.md)。** 本文保留候选前后差异、工具链和官方下载校验供追溯，不再用旧的手工 staging 步骤作为首选。文中“与 r2 相同”的比较只适用于冻结基线，不覆盖后来的词表隔离、错误文案或其他增量源码。
 
 参考对象是 Windows x64 内部候选 `0.8.0-beta.5+win.rust.7.test.1`（r2）和签名 DSH `0.3.0-rc.4`。已核对该候选 73 个文件：相比 `0.8.0-beta.5+win.rust.6`，只更新了 `package.json`、`voice/service.mjs`，新增 `voice/english-context.mjs`、`voice/filename-speech.mjs`、`voice/numeric-speech.mjs`，其余 68 个文件相同。
 
-**这不是安装包，也不是已完成的 clean build。** 拿到原 14 个公开源码文件后不能直接构建插件，需先合入单独评审的 Windows 源码闭包。原工作树 `arch/plugin/package.json` 写的是 `.1`；不要把它改个版本号就当成 `.7`。应以准确的 r2 文件为源，并保持现有 Mac 目录不变。
+**这不是安装包，也不是已完成的 clean build。** 当初 14 个源码文件的评审分支不够组包。当前统一源码 [94a6908](https://github.com/DongyueHAN/vox-assistant-plugin/tree/94a6908f6d123bacce5f9f985edc9996e1267615) 已有 r2 插件声明、渲染片段、离线准备与组装工具；不要用更老的 `.1` 源码改版本号冒充 `.7`。仍需按当前指南提供外部输入并独立验收，Mac 目录不受影响。
 
 ## A. 源码、渲染器和构建
 
-1. 等开发分支集齐并记录 immutable commit：`platforms/windows/arch/build-client.mjs`、该目录的七个 `renderer-src/*.jsfrag`；`arch/plugin` 的准确候选 manifest、`cordis.patch.yml`、`lib/index.js`、`demo/media-config.mjs`、`voice/input.js`、`voice/*.mjs`（包括上述 4 个语音改动）、`platforms/windows/build-english.mjs`；保留 `platforms/windows/native/{build.rs,bridge.c,Cargo.toml,Cargo.lock,src/}`、GPL 许可与依赖通知。生成的 `lib/client.js` 不进 Git。
-2. 在干净 Win11 x64 的 VS C++ x64 开发者终端配置 Rust `1.100.1-x86_64-pc-windows-msvc`、MSVC C++ 和 Windows SDK。宿主包要求 Node ≥20；本次生成工具用 Node 24.15.0 检查。原构建的 MSVC/SDK 精确版本及链接调试信息还未锁定，因此不承诺重编的两个 PE 与原包 SHA 相同。
+1. 记录本次构建的固定源码提交；历史对照所需源文件：`platforms/windows/arch/build-client.mjs`、该目录的七个 `renderer-src/*.jsfrag`；`arch/plugin` 的准确候选 manifest、`cordis.patch.yml`、`lib/index.js`、`demo/media-config.mjs`、`voice/input.js`、`voice/*.mjs`（包括上述 4 个语音改动）、`platforms/windows/build-english.mjs`；保留 `platforms/windows/native/{build.rs,bridge.c,Cargo.toml,Cargo.lock,src/}`、GPL 许可与依赖通知。生成的 `lib/client.js` 不进 Git。
+2. 在干净 Win11 x64 的 VS C++ x64 开发者终端配置 Rust `1.100.1-x86_64-pc-windows-msvc`、MSVC C++ 和 Windows SDK。宿主包要求 Node ≥20；本次生成工具用 Node 24.15.0 检查。当前离线入口锁定 MSVC 14.44.35207 与 SDK 10.0.22621.0；尚未证明干净重编的两个 PE 与原包 SHA 相同。
 3. 在仓库外建空工作目录，把 `$stage`、`$cache` 设为它的 `stage` 和 `cache` 子目录绝对路径，并先建好 `$stage/plugin/lib`。仅把评审源码布局复制到 staging；`arch/plugin` 是插件根，原项目 GPL 及公开第三方通知也要补到 staging，别把现有安装或旧 dist 复制进去。生成 **中性预览** `lib/client.js`：
    ```powershell
    node tools/windows/render-neutral.mjs platforms/windows/arch (Join-Path $stage 'plugin/lib/client.js')
    ```
-   从七个片段、`work-intent.mjs` 和 `wire-contract.mjs` 构建原逻辑，两张新绘制的中性图，三段唤醒提示音不提供。没有原图/提示音的公开授权；若团队另外已有适用授权，可用原 `build-client.mjs` 的本地独立输入接口（`XIAOZI_ARCH_RENDER_ASSETS`，`manifest.json`，两张 WebP 加三段 PCM；`XIAOZI_ARCH_CLIENT_OUT` 输出路径），但不要把这些输入或生成客户端默认提交。
+   从七个片段、`work-intent.mjs` 和 `wire-contract.mjs` 构建原逻辑，两张新绘制的中性图，不含原提示音。两张原图和三段 Win r2 原提示音后来已单独批准公开，见[当前指南的可选渲染步骤](windows-portable-rebuild.md#4-可选单独生成已获授权的原界面渲染器)。原 `build-client.mjs` 只在显式提供独立输入时生成原界面；当前离线装配入口仍使用中性渲染，不把这些输入或生成客户端加入源码。
 4. 把校验过的 Sherpa SDK 头/导入库和 ORT SDK 解开到 scratch。设置 `SHERPA_ROOT`（含 `include/sherpa-onnx/c-api/c-api.h`、`lib/sherpa-onnx-c-api.lib`）、`ORT_INCLUDE`（含 `onnxruntime_c_api.h`）、`ORT_LIB_DIR`（含 `onnxruntime.lib`）、`CARGO_TARGET_DIR` 到 scratch。默认 `cl.exe`，必要时设 `XIAOZI_CC`。
    ```powershell
    cargo +1.100.1 build --target x86_64-pc-windows-msvc --locked --release --bins --manifest-path platforms/windows/native/Cargo.toml
    ```
-   在 staging 的 `voice/native` 放两份输出 `xiaoziears.exe`、`xiaozitts.exe` 和已核验 DLL。Rust `numbers.rs` 测试要 `numbers.json`；原夹具来源未核准，不发布。本草稿在 `platforms/windows/native/numbers.json` 新写了 3 个合成例句，未运行 Rust 用例，不能替代原测试。锁定 Cargo 依赖；离线构建仅在预先下载并校验 cargo 缓存时用 `--offline`。
+   在 staging 的 `voice/native` 放两份输出 `xiaoziears.exe`、`xiaozitts.exe` 和已核验 DLL。Rust `numbers.rs` 测试要 `numbers.json`；原夹具来源未核准，不发布。当前统一源码在 `platforms/windows/native/numbers.json` 提供 3 个合成例句；历史记录未跑该 Rust 用例，不能替代原测试。锁定 Cargo 依赖；离线构建仅在预先下载并校验 cargo 缓存时用 `--offline`。
 
 ## B. 只下载并校验依赖，不把依赖或设备配置提交仓库
 

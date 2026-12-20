@@ -1,43 +1,115 @@
-# Windows 从源码重新构建（不依赖原安装）
+# Windows 从零装配小紫 r2（开发用）
 
-目标：Windows x64 的 `0.8.0-beta.5+win.rust.7.test.1` 源码行为；使用公开中性图，不提供原头像或三段提示声。主插件、渲染器片段、Rust/C 桥、依赖锁、构建与装配脚本、KWS 文本模板和合成测试留在 Git；模型、动态库、音频、SDK、测试录音、生成 JS 和安装包不留在 Git。请使用当前 Win 开发分支固定提交，不用旧 `.1` 的工程清单。
+对应 Windows x64 `0.8.0-beta.5+win.rust.7.test.1`（r2），它是开发源码，**不是下载安装包**。默认构建**中性界面**。Git 只含源码、锁、构建脚本与合成测试；模型、字典原件、SDK/DLL、安装包、设备配置和历史对话不放入源码分支。分别记录源码、离线装配、原生编译、DSH 宿主和真机语音的验收结果。
 
-## 快速核对源码，无需模型和安装
+## 1. 锁定源码，先做不用模型的检查
 
-从仓库根运行：
+在新 Windows x64 工作目录打开 PowerShell：
 
 ```powershell
+git clone -c core.autocrlf=false --single-branch --branch integration/full-development-source-web https://github.com/DongyueHAN/vox-assistant-plugin.git vox-assistant-plugin
+Set-Location vox-assistant-plugin
+git rev-parse HEAD
+node scripts/check-development-source.mjs --platform=windows
 node tools/windows/test-public-rules.mjs
 python -B tools/windows/test_offline_inputs.py
 ```
 
-用明确新建的工作目录生成中性渲染器（把 `$work` 指向仓库外一个可写的新目录）：
+建议使用 [Node.js 24.14.0](https://nodejs.org/download/release/v24.14.0/) 和 Python 3.11+；插件运行声明 Node ≥20，已有项目检查也用过 Node 24.15.0。以上仅验证规则、协议、合成夹具和中性渲染代码，不联网下载模型、不运行 DSH、不测试麦克风或听感。先记录实际源码 SHA；[94a6908](https://github.com/DongyueHAN/vox-assistant-plugin/tree/94a6908f6d123bacce5f9f985edc9996e1267615) 是历史 r2 公开源码基线，增量中的词表修复不是已经部署的原 r2。
+
+## 2. 把官方输入准备到新的外部缓存
+
+以下从仓库根运行。它们用仓库外的新临时目录；磁盘空间须足以同时容纳缓存、展开目录和编译结果。不要用旧版安装目录，不要把这些内容加进 Git：
 
 ```powershell
-New-Item -ItemType Directory -Path $work
-node tools/windows/render-neutral.mjs platforms/windows/arch (Join-Path $work 'client.js')
+$runRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("vox-win-r2-" + [guid]::NewGuid().ToString("N"))
+$downloads = Join-Path $runRoot 'downloads'
+$crateCache = Join-Path $runRoot 'crates'
+New-Item -ItemType Directory -Path $runRoot, $downloads, $crateCache | Out-Null
+node tools/windows/fetch-win-inputs.mjs plan
 ```
 
-不触发 API、语音、个人配置或 DSH。默认唤醒字面量“小紫小紫”由装配器源码生成到新隔离目录（不是用户配置），用官方 [Sherpa ppinyin 格式](https://k2-fsa.github.io/sherpa/onnx/kws/index.html) 编写；默认声学阈值仍由 C 桥负责。西文和数字用例只验证规则和协议，不代替真麦和试听。
+1. 只有在 [ZipVoice CC BY-NC 条款](https://huggingface.co/k2-fsa/ZipVoice#4-license)适用于本次用途时，才运行 `node tools/windows/fetch-win-inputs.mjs fetch $downloads --accept-noncommercial`。它下载并校验 **8 项**：Sherpa-ONNX Core 2.0.3 x64 wheel、ONNX Runtime 1.28.2 x64 CPU SDK、SenseVoice INT8、ZipVoice Distill INT8、Vocos 及已授权的三件声线输入。已有合规缓存用 `node tools/windows/fetch-win-inputs.mjs verify $downloads`；其中任一不符时不要组合不同版本。
+2. [补充输入清单](../tools/windows/win-source-input-pins.json)未被上一步自动下载。按表加入同一 `$downloads`，不要留后缀或额外嵌套目录：
 
-## 准备依赖（下载路径是你单独选的缓存目录）
+   | 项目 | 缓存中要求的名字及校验 |
+   | --- | --- |
+   | Silero VAD | `silero_vad.onnx`，用 JSON 的固定链接和 SHA-256 |
+   | WenetSpeech KWS | JSON 中 `kws.files[].original` 的原名，三个 `*-epoch-12-avg-2-chunk-16-left-64.int8.onnx` 加 `tokens.txt`；按四个文件的 SHA 各自核对，不拿未固定 SHA 的上游归档代替成员校验 |
+   | KWS 许可 | 同一 KWS 上游发行版的原始 `LICENSE`，保存为 `kws-LICENSE`，SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`；如果取不到匹配许可，停止，不以同名文件替代 |
+   | CMUdict | 同一固定提交的 `cmu-cmudict.dict` 与 `cmu-LICENSE`，用 JSON 中两项 SHA |
+   | WebSocket | 从 npm 官方发行包取 `ws-8.23.2.tgz`：`npm pack ws@8.23.2 --ignore-scripts --pack-destination $downloads`；准备器会从中校验并取 19 个发行文件（含 MIT 许可） |
 
-1. `node tools/windows/fetch-win-inputs.mjs plan` 列基础输入的官方 URL 与 SHA-256：Sherpa-ONNX Core 2.0.3 x64 wheel、ORT 1.28.2 x64 CPU SDK、SenseVoice 中文及多语 INT8、ZipVoice Distill INT8、Vocos 以及已授权的三件参考输入。只在 ZipVoice 非商业许可允许时下载。工具不会安装程序。
-2. 依照 `tools/windows/win-source-input-pins.json` 取得固定 Silero、KWS 四文件和 CMUdict 两文件，KWS 下载后保持原文件名，另从相同 KWS 上游发行版权利附带文件中取得 `LICENSE` 并保存为 `kws-LICENSE`。不要把实际使用目录复制到缓存。CMUdict 文件命名 `cmu-cmudict.dict` 与 `cmu-LICENSE`。对于 KWS 上游 tarball，整包摘要尚未固定；以内容独立固定的四个成员加许可为准，别从压缩包无选择提取。模块要求 `profile.json` 与固定官方 GitHub 参考提交完全相同；不要拿任何本机同名文件替换。
-3. `npm pack ws@8.23.2 --ignore-scripts` 放 `ws-8.23.2.tgz` 到缓存（仅官方下载）。只取并核对锁定的 19 项发行包文件。现有 `fetch-win-inputs.mjs` 不包括此步，也不会自动拉 DSH。
-4. 拿到 `Cargo.lock` 的 16 份 crates.io 对应 `.crate`，原名放另一个缓存目录；可在联网准备阶段通过标准 Cargo 获取，然后复制原始 `.crate`。需要的具体名称/摘要直接由 `platforms/windows/native/Cargo.lock` 决定。不要重打包或替换锁定依赖。
-5. 需要编译时，开启正规 MSVC x64 Developer PowerShell，准备 Rust/Cargo 1.100.1（host `x86_64-pc-windows-msvc`）、MSVC 14.44.35207 和 Windows SDK 10.0.22621.0；Python 3.11+、Node 20+（本次静态路径使用 Node 24.15.0）。所有第三方条款见 `platforms/windows/arch/plugin/THIRD-PARTY.md`。
+3. **只有需要原生编译时**才另备 `Cargo.lock` 的 16 份原始 `.crate`。在已装 Rust/Cargo 1.100.1 的开发终端，可由标准 Cargo 预取到本次隔离缓存：
 
-## 从干净目录离线生成（不改注册的日用插件）
+   ```powershell
+   $previousCargoHome = $env:CARGO_HOME
+   try {
+     $env:CARGO_HOME = Join-Path $runRoot 'cargo-download'
+     cargo +1.100.1 fetch --locked --target x86_64-pc-windows-msvc --manifest-path platforms/windows/native/Cargo.toml
+     if ($LASTEXITCODE -ne 0) { throw 'Cargo dependency fetch failed' }
+     Get-ChildItem -LiteralPath (Join-Path $env:CARGO_HOME 'registry/cache') -Filter '*.crate' -File -Recurse |
+       Copy-Item -Destination $crateCache
+   } finally {
+     $env:CARGO_HOME = $previousCargoHome
+   }
+   ```
+
+   离线工具只接受锁文件列出的原名和摘要，构建不去网络。没有编译要求时，跳过整个第 3 步，不需要 crate 缓存。官方模型来源及条款另见[模型清单](windows-models.md)与[第三方说明](../platforms/windows/arch/plugin/THIRD-PARTY.md)。
+
+## 3. 离线装配：先做输入与界面，再做原生编译
+
+两项都在新目录输出，不能重复沿用同一个输出目录。`PYTHONDONTWRITEBYTECODE` 只设在当前 PowerShell 窗口，防止 Python 子进程在检出中留缓存。
 
 ```powershell
-python -B tools/windows/build-win-offline.py --downloads $downloads --crate-cache $crateCache --new-work $newWork
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$sourceWork = Join-Path $runRoot 'sources-check'
+python -B tools/windows/build-win-offline.py --downloads $downloads --new-work $sourceWork --sources-only
+if ($LASTEXITCODE -ne 0) { throw 'Source/input assembly failed' }
+Get-Content -LiteralPath (Join-Path $sourceWork 'assembly/ASSEMBLY-NOT-AN-INSTALLATION.json')
 ```
 
-`$newWork` 必须是源码树之外尚不存在目录。入口只用你给的缓存，不访问网络，不读取旧目录或账户，不注册插件。先校验轮子/SDK/外部字节，再由确切公开源组织 Cargo、本地编译和中性界面；最后解出两个模型包的允许成员、生成词典并校验 40 个依赖与声线槽位。若先验收依赖和界面，用新的空目录加 `--sources-only`（不需 crate 缓存，不产出 PE）。`assembly/plugin` 是工作产物，不推到 Git。检查 `ASSEMBLY-NOT-AN-INSTALLATION.json`，有 pending 就不进宿主。
+这里的 `--sources-only` 是**跳过原生编译**，并非不需要外部模型：仍会使用第 2 节准备的缓存，生成中性渲染器、英语词典、默认唤醒词并检查 40 个依赖/声线槽位。回执的 `pending` 会列出缺少两份 Rust 工作器。只验证纯源码请用第 1 节。原 r2 在模块加载时读取 `english-words.txt`，导致缺词表时连聊天初始化也可能失败。当前源码候选把检查移到授权后的启动语音/唤醒阶段，缺失或损坏时只阻断语音且不启动工作器；文字路径的 32 项模拟回归不等于真实 DSH 通过。仍需独立装配来取得完整语音组件，不能只拷贝 JS 就当作可加载插件。
 
-## 已知证据和下一步
+要生成两份新 Windows 原生工作器，使用 x64 Developer PowerShell，确保 `rustc` 和 `cargo` 是 `1.100.1-x86_64-pc-windows-msvc`，且 `VCToolsVersion` 为 `14.44.35207`、`WindowsSDKVersion` 为 `10.0.22621.0`（变量可带尾斜线）。在这个终端使用上一步缓存变量，或重新指向同一外部缓存，另给新的工作目录：
 
-- 已在 Windows 从审核源码的独立目录重建并静态解析中性渲染器；此前对已校验缓存的两个模型压缩包重新解包，按固定 CMUdict 输入生成 125,112 个发音键，40 个槽位对上冻结 Win 候选。新的下载布局准备器仍需用开发者完整的官方缓存做端到端测试，不能把这次缓存装配误写成联网全套复现。
-- 两处经批准的可写构建目录中，Cargo 都在创建 `target/release` 时被 Windows 拒绝（错误码 5）；开发终端、Rust、MSVC 和 SDK 版本已对上，但这轮没有新 PE。标准 Windows 可写开发终端运行同一命令才算 native clean build，不需要修改系统安全权限。
-- 原 Win 试装记录用的是 DSH 0.3.0-rc.4。固定官方 Windows 安装器 URL 与发布方 SHA-512 见 `win-source-input-pins.json`，下载仍要核对实际 SHA-512 和 Authenticode，不能把 GitHub 源码压缩包当 EXE。以独立测试配置做真实宿主、麦克风、扬声器与连续对话验收。没有这一步，不宣称发行或原包逐字节复现。
+```powershell
+$nativeWork = Join-Path $runRoot 'native-check'
+python -B tools/windows/build-win-offline.py --downloads $downloads --crate-cache $crateCache --new-work $nativeWork
+if ($LASTEXITCODE -ne 0) { throw 'Offline native build or assembly failed' }
+Get-Content -LiteralPath (Join-Path $nativeWork 'assembly/ASSEMBLY-NOT-AN-INSTALLATION.json')
+```
+
+然后看 `assembly/plugin` 和回执。默认唤醒字面量是“小紫小紫”，装配器从项目源代码生成并核对模型音素，不复制旧配置。`packagePrepared: true` 仅表示组包布局通过，**不表示 DSH 已加载**；`hostTested` 和 `installed` 仍是 `false`。不要把产物推 Git，不要覆盖日用插件。
+
+## 4. 可选：单独生成已获授权的原界面渲染器
+
+[固定公开素材提交](https://github.com/DongyueHAN/vox-assistant-plugin/tree/cd8f353b36d73528e64e1f0098ae630be52c2798/assets/ui-media)仅批准了两张共用原图、三段 **Windows r2** 原提示音；[Mac 的另外三段原提示音](https://github.com/DongyueHAN/vox-assistant-plugin/tree/198becebe7f86f58fb31659bb05d2d05568ac616/assets/ui-media/macos)属于另一组固定输入，不在这条 Windows 准备命令中。它们与[单独批准的声线参考三件](https://github.com/DongyueHAN/vox-assistant-plugin/tree/00cf91dfeaf7419e1b2f0fc19965a831906ced17/assets/macos-voice)不同，也不因项目代码 GPL 获得再分发许可。
+
+```powershell
+$ui = Join-Path $runRoot 'approved-win-ui'
+$client = Join-Path $runRoot 'client-reviewed-ui.js'
+node tools/shared/prepare-ui-media.mjs windows $ui
+if ($LASTEXITCODE -ne 0) { throw 'Reviewed UI media preparation failed' }
+$previousRenderAssets = $env:XIAOZI_ARCH_RENDER_ASSETS
+$previousClientOut = $env:XIAOZI_ARCH_CLIENT_OUT
+try {
+  $env:XIAOZI_ARCH_RENDER_ASSETS = $ui
+  $env:XIAOZI_ARCH_CLIENT_OUT = $client
+  node platforms/windows/arch/build-client.mjs
+  if ($LASTEXITCODE -ne 0) { throw 'Reviewed UI renderer generation failed' }
+  node platforms/windows/arch/build-client.mjs --check
+  if ($LASTEXITCODE -ne 0) { throw 'Reviewed UI renderer check failed' }
+} finally {
+  $env:XIAOZI_ARCH_RENDER_ASSETS = $previousRenderAssets
+  $env:XIAOZI_ARCH_CLIENT_OUT = $previousClientOut
+}
+```
+
+若手头已有上述固定素材提交的检出，可在 `prepare-ui-media.mjs` 命令后加 `--offline-from <该检出的 assets/ui-media 目录>`，仍校验全部五份。**现行 `build-win-offline.py` 不接受原素材参数，始终组装中性渲染器；这里单独输出 JS，不会改 `assembly/plugin`、发布或安装。**
+
+## 5. 真机验收仍要单独做
+
+- 已有证据是中性渲染生成、固定本地缓存的模型/声线布局复验和历史 Win r2 的隔离宿主模拟，不等于新电脑干净重编。曾在两个隔离位置遇到 Windows 错误码 5，Cargo 无法创建 `target/release`，此轮没有新 PE；用正常可写的开发终端复做，不降低系统安全设置。
+- 同事使用**自己**的官方 DSH、账号和授权。历史宿主为 Windows x64 `0.3.0-rc.4`；[固定官方 URL/SHA-512](../tools/windows/win-source-input-pins.json)还需下载后核对实际哈希和 Authenticode。不把 EXE、宿主截图或账户配置加入 Git；不自动安装或覆盖日用版。
+- 记录源 SHA、缓存来源/哈希、工具链、两份 PE 的新结果、签名 DSH 插件加载、麦克风/扬声器、长对话、听感与回退。文本对话模型由使用者在自己的 DSH 授权范围内选择；本地引擎输入与此不同。不凭模拟或声线输入相同宣称签名宿主、听感或原包字节一致。

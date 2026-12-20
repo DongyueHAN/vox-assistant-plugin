@@ -1,30 +1,32 @@
 # 小紫：从干净检出开始复现
 
-**现在能复现共享文本契约，不能只靠公开仓库重建两端现用安装包。** 文档不将现用包已装载、源码可读或模型可下载等同于可复现。
+**可从统一源码检出验证共享契约和两端中性渲染；尚不能只靠公开仓库重建两端现用安装包。** 现用包已装载、源码可读或模型可下载，不能替代一次干净重建。当前操作见 [Mac 离线开发组包](macos-developer-assembly.md) 与 [Windows r2 离线装配](windows-portable-rebuild.md)。
 
 ## 1. 现在就能运行：共享契约（无需账号、模型、安装包）
 
 先从 [Node.js 官方归档](https://nodejs.org/download/release/v24.14.0/)取得适合本机的 Node **24.14.0**。在终端或 PowerShell 中：
 
 ```text
-git clone --single-branch --branch docs/reproducibility-20261220 https://github.com/DongyueHAN/vox-assistant-plugin.git
+git clone -c core.autocrlf=false --single-branch --branch integration/full-development-source-web https://github.com/DongyueHAN/vox-assistant-plugin.git
 cd vox-assistant-plugin
+git rev-parse HEAD
 node scripts/check-public-contract.mjs
+node scripts/check-development-source.mjs
 ```
 
-预期 **2 个测试通过**，试例覆盖标识和语义说明完整性、文件名／运算／否定原文保留。脚本只调用 Node 内置测试，不安装依赖、不访问网络、不启动 DSH、不采集或合成声音。可用作双端 CI 的无模型步骤；目前不启用远程 CI。
+独立共享契约预期 **2 个测试通过**；统一源码检查另外包含 Mac 选定用例、跨端渲染与 Win 语音词表的隔离回归（须所检出提交已包含该补丁）。这些命令不安装依赖、不联网、不启动 DSH、不采集或合成声音。可作无模型的检查入口。
 
-已用不带 GitHub 凭据的干净 GitHub `main` 检出跑过相同测试，Node 24.14.0，2/2 通过。公开 Mac 源码检出的纯文本测试与无媒体渲染已验证；公开 Windows 源码的四个 JS 模块通过语法检查和纯 JS 小样，Cargo 离线元数据可读。这些都不是原生运行时或人工听感证据。
+历史上曾对只含共享契约的 `main` 无凭据检出运行 2/2，通过的测试未涉及双端实现。后续 [统一 94a6908 源码基线](https://github.com/DongyueHAN/vox-assistant-plugin/tree/94a6908f6d123bacce5f9f985edc9996e1267615)和当前增量必须分别记录实际 SHA；脚本结果不代表原生运行或人工听感。
 
 ## 2. 两端复现差距
 
-| 目标 | 公开仓库能拿到什么 | 目前不能从零构建的原因 |
+| 目标 | 已有入口和证据 | 尚未关闭的差距 |
 | --- | --- | --- |
-| Mac 现用 `0.8.0-beta.5+web-journal-han.experimental.1` | [macOS 审查源码基线](https://github.com/DongyueHAN/vox-assistant-plugin/tree/927054f8286d37aea0d93cb93e92ec3750314468/platforms/macos/arch)，Rust 工作器/C 桥、宿主及界面源码片段、样例测试 | 历史基线叠加了 native 播放、Web Audio／日志、Han 三层，本机封存物并非公开检出的产物。还缺经审核的实际封存版本差异、CPAL 播放构建与锁定、可移植组包／注册描述、原生 SDK 和运行输入清单；少部分 JS 测试还缺可独立恢复的 `ws@8.23.2`。 |
-| Mac `.diagnostic.3` | 同一公开开发基线，仅能作为工程入口 | 诊断叠加层和运行证据应独立于现用版；待审核源码、构建规则与锁定输入，未做干净构建或 DSH 验收。不能改现用版本号冒充诊断版。 |
-| Win `0.8.0-beta.5+win.rust.7.test.1`（r2） | [Windows 审查源码子集](https://github.com/DongyueHAN/vox-assistant-plugin/tree/0377b106f63c9cd5044f36cd0e6a9da5f832ed0c/platforms/windows)，来自 .6，含 Rust/C 和四个 JS 模块 | 缺完整 .6 宿主/渲染/注册及组包脚本，以及安装候选更新的 `package.json`、`service.mjs`、`english-context.mjs`、`filename-speech.mjs`、`numeric-speech.mjs`。旧组包需从前版包取图片、提示音、DLL 和模型，不能从干净 Git 检出重建。Windows x64 签名宿主 DSH `0.3.0-rc.4` 的载入证据不等于干净构建、真麦或人工试听。 |
+| Mac `0.8.0-beta.5+web-journal-han.experimental.1` | 统一源码保留历史 Han 源叠加层、渲染片段与 [固定 Mac 原提示音](https://github.com/DongyueHAN/vox-assistant-plugin/tree/198becebe7f86f58fb31659bb05d2d05568ac616/assets/ui-media/macos) | 未从公开检出重建已装整包；还需确定正式组包、CPAL 历史依赖、独立可取的运行输入、签名宿主与设备验收。 |
+| Mac `.diagnostic.3` 开发稿 | [离线开发组包](macos-developer-assembly.md)可用公开固定官方 SDK 配置核对四份输入、链接两个 Apple Silicon 工作器并静态生成三类渲染；支持独立恢复已校验的 `ws@8.23.2`。 | 开发稿没有可安装登记文件，release assembler、运行语音和真实 DSH 未验证，不能当成现用 Han 或安装包。 |
+| Win `0.8.0-beta.5+win.rust.7.test.1`（r2）及增量 | 统一源码含 r2 宿主、渲染、原生源和 [离线装配](windows-portable-rebuild.md)；有固定已有缓存的布局与中性渲染复验。 | 新电脑下载全链、干净原生编译、签名 DSH、设备与人工试听仍要验；新增词表隔离不是原 r2 已部署行为。 |
 
-独立的[已获准公开的参考音、台词和参数](https://github.com/DongyueHAN/vox-assistant-plugin/tree/00cf91dfeaf7419e1b2f0fc19965a831906ced17/assets/macos-voice)只用作有权使用时的声线输入，不是引擎、权重或发布许可证。Win r2 使用的 WAV、台词、参数与该提交三份源文件逐字节相同，不必重复上传；它们不足以复刻整个安装包。若使用中性新素材，构建和验证结果标明“功能复现，非原声线／原安装包”。
+独立的[已获准公开的参考音、台词和参数](https://github.com/DongyueHAN/vox-assistant-plugin/tree/00cf91dfeaf7419e1b2f0fc19965a831906ced17/assets/macos-voice)只用作有权使用时的声线输入，不是引擎、权重、UI 提示音或发布许可证。Win r2 使用的三件和该提交逐字节相同，不必重复上传；相同输入不足以复刻整个安装包或保证两端听感。
 
 ## 3. 关闭差距的顺序
 
@@ -37,13 +39,9 @@ node scripts/check-public-contract.mjs
 
 ## 4. 可选：Mac 只读输入预检
 
-在复现指南分支运行 `node tools/macos/mac-preflight-fixture.mjs` 可验证人工编造的输入用例，不下载或读取真实模型。对相邻的 Mac 审查源码检出运行 `node tools/macos/mac-preflight.mjs --source ../vox-macos-reviewed`，当前应明确报告缺少这三项：
+在统一源码根执行 `node tools/macos/mac-preflight-fixture.mjs`，只验证人工编造的测试输入，不下载或读取真实模型。可用 `node tools/macos/mac-preflight.mjs --source .` 查看旧式全量预检的缺项；当前验的是旧正式组包入口，不能用历史脚本或新开发组包冒充正式安装通过。
 
-- `scripts/source-paths.json`
-- `platforms/macos/arch/assemble-local.py`
-- `platforms/macos/arch/runtime-paths.json`
-
-若团队已有经授权的本机输入目录，可以另加 `--inputs ../local-input-kit`。本地 `inputs.local.json` 分 `assets`、`renderer`、`headers` 三组为 27 个固定名称提供独立审核的 SHA-256；只列存在、缺失或不匹配，不生成内容，不将输入清单或资产纳入本仓库。校验所期待的 Apple Silicon、SDK 27.2（26B118）、Rust/Cargo 1.98.0 来自 Mac 基线的历史工具链；变更版本应重新核对。预检只检查布局和输入指纹，**不验证提交身份、不编译、不合成、不启动 DSH**；原生、Han 和诊断叠加配方未补齐仍报受阻。
+若团队有已授权的独立外部输入，可加 `--inputs <目录>`。本地 `inputs.local.json` 分 `assets`、`renderer`、`headers` 三组，为 27 个固定名称提供审核过的 SHA-256。只检查存在、缺失或不匹配；不生成内容，不把清单或资产提交。`null` 不算通过、也不是许可。此预检**不验证提交身份、不编译、不合成、不启动 DSH**。开发级的四项 SDK 输入和三类渲染另见[当期 Mac 指南](macos-developer-assembly.md)。
 
 ## 5. Mac 原生 SDK 与运行库：已确认来源、尚未完成重定位复现
 
