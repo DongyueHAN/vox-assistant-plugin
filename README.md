@@ -14,8 +14,8 @@ DSH（DeepSeek Harness）语音助手插件的双端开发源码。这里是**�
 
 ## 构建与复现
 
-- [复现边界与 Mac 输入预检](docs/reproducibility.md)
-- [Windows 干净重建步骤](docs/windows-clean-rebuild.md)与[官方模型清单](docs/windows-models.md)
+- [Mac Apple Silicon 离线开发组包](docs/macos-developer-assembly.md)（不可安装的开发稿）、[双端复现边界](docs/reproducibility.md)
+- [Windows r2 从零离线装配](docs/windows-portable-rebuild.md)（当前操作入口）、[历史候选与构建证据](docs/windows-clean-rebuild.md)、[官方模型清单](docs/windows-models.md)
 - [双端工作流](docs/development-workflow.md)、[贡献说明](CONTRIBUTING.md)、[许可范围](NOTICE.md)
 
-源码使用 GPL-3.0-only；外部宿主、模型、字典和媒体独立适用其各自许可。**模型、原角色图、提示音、二进制、安装包、个人配置或历史不在此树内。** [已获准公开的参考音三件](https://github.com/DongyueHAN/vox-assistant-plugin/tree/assets/reviewed-macos-reference/assets/macos-voice)保留在独立素材分支，按文档选用，不默认加入源码检出。两端完整的干净构建、真实宿主和人工试听需要独立验收。
+源码使用 GPL-3.0-only；外部宿主、模型、字典和媒体独立适用其各自许可。**模型、原角色图、提示音、二进制、安装包、个人配置或历史不在此树内。** [参考音三件](https://github.com/DongyueHAN/vox-assistant-plugin/tree/00cf91dfeaf7419e1b2f0fc19965a831906ced17/assets/macos-voice)与 [UI 素材](https://github.com/DongyueHAN/vox-assistant-plugin/tree/198becebe7f86f58fb31659bb05d2d05568ac616/assets/ui-media)分别获准公开。UI 包含两张共用原图、三段 Mac 和三段 Win 原提示音，按各端指南取用，不直接加入源码检出、不跨端替换提示音。Mac 目前只生成不可安装开发草稿；Win 有离线装配工具，干净原生重编与两端 DSH 真机/试听仍须单独验收。
