@@ -16,4 +16,4 @@ Mac 和 Windows 共用对话与语音行为的契约，不要求复用驱动、�
 
 - **Mac：** `.diagnostic.2` 是诊断候选；未验证 DSH 内实时运行，不计为装载或人工试听通过。
 - **Windows：** `.7.test.1` 已确认载入测试环境；普通英文在真实对话里的念法仍待补查，不计为听感已通过。
-- **共享仓库：** [Mac 开发源码](https://github.com/DongyueHAN/vox-assistant-plugin/tree/import/reviewed-macos-development-baseline/platforms/macos/arch)和 [Windows 开发源码](https://github.com/DongyueHAN/vox-assistant-plugin/tree/import/reviewed-windows-development-baseline/platforms/windows)是经审查的源文件基线，不是上述测试候选的安装包。[已批准的 Mac 声线参考](https://github.com/DongyueHAN/vox-assistant-plugin/tree/assets/reviewed-macos-reference/assets/macos-voice)单独维护。
+- **共享仓库：** [Mac 开发源码](https://github.com/DongyueHAN/vox-assistant-plugin/tree/develop/platforms/macos/arch)和 [Windows 开发源码](https://github.com/DongyueHAN/vox-assistant-plugin/tree/develop/platforms/windows)是经审查的源文件基线，不是上述测试候选的安装包。[已批准的 Mac 声线参考](https://github.com/DongyueHAN/vox-assistant-plugin/tree/assets/reviewed-macos-reference/assets/macos-voice)单独维护。

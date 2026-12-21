@@ -4,6 +4,10 @@ DSH（DeepSeek Harness）语音助手插件的双端开发源码。这里是**�
 
 ## 开发入口
 
+双端集成代码在 `develop`。Windows 和 Mac 分别在 `feature/windows`、`feature/macos` 开发，提交合并请求时请选择 `develop`。默认分支 `main` 暂时只保留项目规范。
+
+原导入、文档和集成分支的历史快照保存在 `archive/<原分支名>` 标签下。两条 `assets/` 分支继续单独维护素材。
+
 - Mac：`platforms/macos/arch/`，包含诊断版源代码、Han 历史叠加层、对应渲染片段、Rust/C 工作器和测试。
 - Windows：`platforms/windows/`、`tools/windows/`，包含 r2 的宿主及语音源码、Rust/C 工作器和中性预览、依赖校验入口。
 - 两端共享契约：`contracts/`、`tests/`。在 [Node.js 24.14.0](https://nodejs.org/download/release/v24.14.0/) 下执行：

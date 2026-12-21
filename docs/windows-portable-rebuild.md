@@ -7,7 +7,7 @@
 在新 Windows x64 工作目录打开 PowerShell：
 
 ```powershell
-git clone -c core.autocrlf=false --single-branch --branch integration/full-development-source-web https://github.com/DongyueHAN/vox-assistant-plugin.git vox-assistant-plugin
+git clone -c core.autocrlf=false --single-branch --branch develop https://github.com/DongyueHAN/vox-assistant-plugin.git vox-assistant-plugin
 Set-Location vox-assistant-plugin
 git rev-parse HEAD
 node scripts/check-development-source.mjs --platform=windows

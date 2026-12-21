@@ -7,7 +7,7 @@
 先从 [Node.js 官方归档](https://nodejs.org/download/release/v24.14.0/)取得适合本机的 Node **24.14.0**。在终端或 PowerShell 中：
 
 ```text
-git clone -c core.autocrlf=false --single-branch --branch integration/full-development-source-web https://github.com/DongyueHAN/vox-assistant-plugin.git
+git clone -c core.autocrlf=false --single-branch --branch develop https://github.com/DongyueHAN/vox-assistant-plugin.git
 cd vox-assistant-plugin
 git rev-parse HEAD
 node scripts/check-public-contract.mjs
@@ -35,7 +35,7 @@ node scripts/check-development-source.mjs
 3. **组包只接受声明的输入。** 从源码生成界面；给图、提示音、KWS、VAD、识别／合成权重、声码器、词表和参考音分开列版本。支持无媒体或有权使用的中性素材配置，原版输入缺失就报缺件，不扫描旧包或本机缓存补齐。模型按许可从官方来源自行取得，入口：[ZipVoice/Vocos](https://k2-fsa.github.io/sherpa/onnx/tts/zipvoice.html)、[SenseVoice 导出](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17)。不转存权重；需要素材许可时另审。
 4. **在另一台干净机器独立重建。** 同一源码与输入清单生成并核对文件清单和校验；可重复构建不等于字节相同，只有两次独立结果匹配才记录字节一致。分开写无模型、离线合成、真实 DSH/设备、人工试听结果；未通过不打勾，不替换日用版。
 
-日常同步与验收记录见 [双端开发工作流](https://github.com/DongyueHAN/vox-assistant-plugin/blob/docs/dual-platform-workflow-20261220/docs/development-workflow.md)。
+日常同步与验收记录见 [双端开发工作流](https://github.com/DongyueHAN/vox-assistant-plugin/blob/develop/docs/development-workflow.md)。
 
 ## 4. 可选：Mac 只读输入预检
 
