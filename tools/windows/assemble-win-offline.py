@@ -111,6 +111,10 @@ def main():
     plug=root/'plugin'
     source=src/'platforms/windows/arch/plugin'
     for rel in HOST_SRC: copy(source/rel,plug/rel)
+    for name in ('controller.mjs','continuation.mjs','interruption.mjs','worker.mjs',
+                 'worker.py','inference.py','natural.py'):
+        rel='voice/duplex/'+name
+        copy(source/rel,plug/rel)
     copy(src/'LICENSE',plug/'LICENSE')
     copy(cfg.renderer,plug/'lib/client.js')
     for name,target,members in ARCHIVES: unpack_selected(cache/name,(root if target=='zip-base' else plug)/target,members)
