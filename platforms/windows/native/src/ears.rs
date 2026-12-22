@@ -111,6 +111,9 @@ fn packet(m: &Value, asr: bool) -> Option<Vec<u8>> {
     (!data.is_empty() && data.len() <= limit * 1024 && data.len() % 1024 == 0).then_some(data)
 }
 fn frames(asr: bool, mut consume: impl FnMut(Frame, f32, bool) -> Option<bool>) -> Option<()> {
+    packets(asr, |frame, rms, packet, _| consume(frame, rms, packet["playing"] == true))
+}
+fn packets(asr: bool, mut consume: impl FnMut(Frame, f32, &Value, &[u8]) -> Option<bool>) -> Option<()> {
     let mut input = io::stdin().lock();
     let mut buf = Vec::new();
     let limit = if asr { 350000 } else { 1500 };
@@ -142,7 +145,7 @@ fn frames(asr: bool, mut consume: impl FnMut(Frame, f32, bool) -> Option<bool>) 
                 i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]) as f32 / 32768.
             });
             let rms = (frame.iter().map(|x| x * x).sum::<f32>() / 512.).sqrt();
-            if !consume(frame, rms, m["playing"] == true)? {
+            if !consume(frame, rms, &m, bytes)? {
                 // Stay latched until the host closes this worker.
                 io::copy(&mut input, &mut io::sink()).ok()?;
                 return Some(());

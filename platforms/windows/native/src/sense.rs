@@ -23,7 +23,40 @@ fn publish(tx: &SyncSender<Value>, event: Value) {
 }
 
 
+// Accept only a recent decision inside the *current* contiguous quiet run.
+// A frame containing resumed speech always wins, including the command carrier.
+fn endpoint(mode: &Value, vote: &Value, id: u64, seq: u64, quiet: usize, original: usize) -> Option<&'static str> {
+    match mode.as_str() {
+        Some("fixed") => (quiet >= 21).then_some("fixed"),
+        Some("natural" | "frozen") => {
+            let valid = vote["id"] == id && vote["seq"].as_u64().is_some_and(|cut| {
+                cut < seq && seq - cut <= 9 && seq - cut < quiet as u64
+            });
+            if valid { Some("submit") } else { (quiet >= 93).then_some("timeout") }
+        }
+        _ => (quiet >= original).then_some("original"),
+    }
+}
+
+#[test]
+fn authority() {
+    let v = json!({"id":2,"seq":60});
+    let go = |m,seq,q| endpoint(&json!(m), &v, 2, seq, q, 18);
+    assert_eq!(go("original",50,18),Some("original"));
+    assert_eq!(go("fixed",50,20),None);
+    assert_eq!(go("fixed",50,21),Some("fixed"));
+    assert_eq!(go("natural",50,18),None);
+    assert_eq!(go("natural",61,16),Some("submit"));
+    assert_eq!(go("natural",61,0),None);
+    assert_eq!(go("natural",63,2),None);
+    assert_eq!(go("natural",70,20),None);
+    assert_eq!(go("frozen",150,93),Some("timeout"));
+    assert_eq!(endpoint(&json!("natural"),&v,3,61,24,18),None);
+    assert_eq!(endpoint(&Value::Null,&v,3,61,24,26),None);
+}
+
 struct Piece {
+    preview: Option<u64>,
     turn: u64,
     audio: Vec<f32>,
     last: bool,
@@ -50,6 +83,12 @@ fn decode(rec: &Owned, rx: Receiver<Piece>, epoch: &Epoch, out: &SyncSender<Valu
     let mut bad = false;
     while let Ok(piece) = rx.recv() {
         if !epoch.lock().ok()?.contains(&piece.turn) {
+            continue;
+        }
+        if let Some(seq) = piece.preview {
+            if let Some(value) = transcribe(rec, &piece.audio) {
+                publish(out,json!({"t":"preview","senseId":piece.turn,"seq":seq,"text":value}));
+            }
             continue;
         }
         if turn != Some(piece.turn) {
@@ -126,6 +165,7 @@ impl Capture<'_> {
     fn submit(&mut self, last: bool) -> Option<()> {
         let audio = std::mem::take(&mut self.audio);
         let piece = Piece {
+            preview: None,
             turn: self.sequence,
             audio: if self.voiced_part { audio } else { Vec::new() },
             last,
@@ -153,7 +193,7 @@ impl Capture<'_> {
         Some(())
     }
 
-    fn consume(&mut self, frame: &Frame, voiced: bool) -> Option<bool> {
+    fn consume(&mut self, frame: &Frame, voiced: bool, packet: &Value, seq: u64) -> Option<bool> {
         self.age += 1;
         self.quiet = if voiced { 0 } else { self.quiet + 1 };
         let end = if self.pieces > 0 || self.reason.is_some() {
@@ -161,13 +201,25 @@ impl Capture<'_> {
         } else {
             END_QUIET
         };
-        if self.quiet >= end {
-            publish(self.out,json!({"t":"endpoint","senseId":self.sequence,"quietMs":self.quiet*32}));
+        let mode = if self.reason.is_some() { &Value::Null } else { &packet["duplex"] };
+        let stop = endpoint(mode, &packet["submit"], self.sequence, seq, self.quiet, end);
+        if let Some(cause) = stop {
+            let mut event = json!({"t":"endpoint","senseId":self.sequence,"quietMs":self.quiet*32});
+            if mode.is_string() {
+                event["cause"] = json!(cause);
+                event["seq"] = json!(seq);
+            }
+            publish(self.out, event);
         }
         if self.reason.is_none() {
             self.audio.extend_from_slice(frame);
+            // Short overlap only. Preview cannot seal a turn or change decoder history.
+            if self.quiet == 2 && packet["preview"] == true && self.pieces == 0 && self.age <= 45 {
+                let _ = self.tx.try_send(Piece {preview:Some(seq), turn:self.sequence,
+                    audio:self.audio.clone(), last:false, unverified_boundary:false});
+            }
             self.voiced_part |= voiced;
-            if self.quiet >= end {
+            if stop.is_some() {
                 self.submit(true)?;
             } else if self.age >= MAX_TURN {
                 self.reject("too-long")?;
@@ -196,7 +248,7 @@ impl Capture<'_> {
                 }
             }
         }
-        if self.quiet >= end {
+        if stop.is_some() {
             if let Some(reason) = self.reason.take() {
                 publish(self.out,json!({"t":"final","senseId":self.sequence,"text":"","reason":reason}));
             }
@@ -232,6 +284,44 @@ impl Capture<'_> {
         }
         Some(())
     }
+}
+
+#[test]
+fn wait_keeps_preroll_and_long_turn_bounds() {
+    let epoch = Epoch::default();
+    let (tx, rx) = mpsc::sync_channel(2);
+    let (out, events) = mpsc::sync_channel(12);
+    let mut c = Capture {
+        epoch: &epoch, tx: &tx, out: &out, sequence: 0, active: false,
+        audio: Vec::new(), pieces: 0, age: 0, quiet: 0, voiced_part: false,
+        recent_pause: None, last_voiced: 0, reason: None, unverified_boundary: false,
+    };
+    let wait = json!({"duplex":"natural"});
+    c.start(std::iter::once([0.5;512]), Instant::now()).unwrap();
+    for i in 1..=21 {
+        assert_eq!(c.consume(&[0.;512],false,&wait,i),Some(false));
+    }
+    assert_eq!(c.audio.len(),22*512);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(c.consume(&[0.25;512],true,&wait,22),Some(false));
+    assert_eq!(c.consume(&[0.;512],false,&wait,23),Some(false));
+    let go = json!({"duplex":"natural","submit":{"id":1,"seq":23}});
+    assert_eq!(c.consume(&[0.;512],false,&go,24),Some(true));
+    let piece=rx.try_recv().unwrap();
+    assert!(piece.last);
+    assert_eq!((piece.audio[0],piece.audio[22*512]),(0.5,0.25));
+    assert!(rx.try_recv().is_err());
+    c.start(std::iter::empty(),Instant::now()).unwrap();
+    for i in 1..=HARD {
+        assert_eq!(c.consume(&[0.1;512],true,&wait,i as u64),Some(false));
+    }
+    assert!(!rx.try_recv().unwrap().last);
+    assert!(c.active && c.unverified_boundary);
+    c.age=MAX_TURN-1;
+    c.consume(&[0.1;512],true,&wait,4000).unwrap();
+    assert_eq!(c.reason,Some("too-long"));
+    assert!(!epoch.lock().unwrap().contains(&2));
+    assert_eq!(events.try_iter().filter(|e| e["t"]=="endpoint").count(),1);
 }
 
 pub(super) fn run(tokens: CString, model: CString, vad: Owned) -> Option<()> {
@@ -279,7 +369,10 @@ pub(super) fn run(tokens: CString, model: CString, vad: Owned) -> Option<()> {
     let mut gate = Gate::default();
     let mut recent = VecDeque::new();
     let mut idle = 0u32;
-    let outcome = frames(true, |x, rms, playing| {
+    let mut seq = 0u64;
+    let outcome = packets(true, |x, rms, packet, bytes| {
+        seq += 1;
+        let playing = packet["playing"] == true;
         idle = if !capture.active && rms < 0.0001 {
             idle.saturating_add(1)
         } else {
@@ -293,17 +386,26 @@ pub(super) fn run(tokens: CString, model: CString, vad: Owned) -> Option<()> {
         if !(0.0..=1.0).contains(&p) {
             return None;
         }
-        if capture.active {
-            if capture.consume(&x, p >= 0.45 && rms >= 0.004)? {
-                unsafe { xz_reset_vad(vad.0) };
-            }
-        } else {
+        let continuing = capture.active;
+        let voiced = p >= 0.45 && rms >= 0.004;
+        if !continuing {
             remember(&mut recent, x, 16);
             if gate.push(p, rms, playing) {
                 let skip = recent.len().saturating_sub(if playing { 10 } else { 16 });
                 capture.start(recent.drain(..).skip(skip), started)?;
                 gate = Gate::default();
             }
+        }
+        if packet["duplex"].is_string() {
+            let id = if capture.active { capture.sequence } else { 0 };
+            let quiet = if continuing && !voiced { capture.quiet + 1 } else { 0 };
+            publish(&out,json!({"t":"frame","seq":seq,"at":seq*32,"senseId":id,
+                "pcm":STANDARD.encode(bytes),"p":p,"rms":rms,"quietMs":quiet*32,
+                "voiced":voiced,"playing":playing,"generating":packet["generating"]==true,
+                "onset":capture.active && !continuing}));
+        }
+        if continuing && capture.consume(&x, voiced, packet, seq)? {
+            unsafe { xz_reset_vad(vad.0) };
         }
         Some(true)
     });
