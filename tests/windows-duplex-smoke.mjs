@@ -14,7 +14,7 @@ const {localMediaConfig}=await load('demo/media-config.mjs');
 const {pipeWorker}=await load('voice/process.mjs');
 const {default:WebSocket}=await load('vendor/ws/wrapper.mjs');
 
-async function synthesize(){
+async function synthesize(text){
   const chunks=[];
   let tts;
   try{
@@ -22,7 +22,7 @@ async function synthesize(){
       const timeout=setTimeout(()=>fail(Error('synthesis timeout')),30000);
       timeout.unref();
       tts=pipeWorker(localMediaConfig().tts,e=>{
-        if(e.t==='ready')tts.send({t:'say',turn:1,piece:1,text:'今天天气怎么样？'});
+        if(e.t==='ready')tts.send({t:'say',turn:1,piece:1,text});
         if(e.t==='pcm')chunks.push(Buffer.from(e.pcm,'base64'));
         if(e.t==='done'){clearTimeout(timeout);done()}
       },fail);
@@ -38,9 +38,9 @@ async function synthesize(){
   return pcm;
 }
 
-const pcm=await synthesize();
+const question=await synthesize('今天天气怎么样？');
 const home=process.env.VOX_DUPLEX_HOME;
-async function exercise(mode){
+async function exercise(mode,pcm=question,work=false){
   const events=[],calls=[],saved=[];
   const server=createServer();
   const host=registerDshModelHost({
@@ -73,7 +73,7 @@ async function exercise(mode){
     };
     ws.on('message',(buf,binary)=>events.push(binary?{t:'pcm'}:JSON.parse(buf)));
     ws.on('open',()=>ws.send(JSON.stringify({t:'start',protocol:1,mode:'model',
-      provider:'fixture',model:'fixture',consent:true,memory:true,journal:true,
+      provider:'fixture',model:'fixture',consent:true,memory:true,journal:true,...(work?{workManual:true}:{}),
       historyScope:'voice-only-v1',history:false,...(mode==='classic'?{}:{duplex:'natural'})})));
     await wait('ready');
     if(mode==='classic')assert.ok(!events.some(e=>e.t==='duplex-mode'));
@@ -82,6 +82,14 @@ async function exercise(mode){
     for(let i=0;i<pcm.length;i+=1024){
       await sleep(Math.max(0,start+i/32-performance.now()));
       ws.send(pcm.subarray(i,i+1024));
+    }
+    if(work){
+      const query=await wait('pending-query');
+      assert.equal(query.mode,'work');
+      assert.equal(calls.length,0);
+      assert.equal(saved.length,0);
+      console.log('PASS local work query, no model or journal write');
+      return;
     }
     const out=await wait('finished');
     assert.equal(calls.length,1);
@@ -103,4 +111,5 @@ await exercise('missing');
 if(home){
   process.env.VOX_DUPLEX_HOME=home;
   await exercise('natural');
+  await exercise('natural',await synthesize('今天的日报。'),true);
 }
