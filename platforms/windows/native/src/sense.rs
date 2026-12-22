@@ -27,8 +27,7 @@ fn publish(tx: &SyncSender<Value>, event: Value) {
 // A frame containing resumed speech always wins, including the command carrier.
 fn endpoint(mode: &Value, vote: &Value, id: u64, seq: u64, quiet: usize, original: usize) -> Option<&'static str> {
     match mode.as_str() {
-        Some("fixed") => (quiet >= 21).then_some("fixed"),
-        Some("natural" | "frozen") => {
+        Some("natural") => {
             let valid = vote["id"] == id && vote["seq"].as_u64().is_some_and(|cut| {
                 cut < seq && seq - cut <= 9 && seq - cut < quiet as u64
             });
@@ -43,14 +42,12 @@ fn authority() {
     let v = json!({"id":2,"seq":60});
     let go = |m,seq,q| endpoint(&json!(m), &v, 2, seq, q, 18);
     assert_eq!(go("original",50,18),Some("original"));
-    assert_eq!(go("fixed",50,20),None);
-    assert_eq!(go("fixed",50,21),Some("fixed"));
     assert_eq!(go("natural",50,18),None);
     assert_eq!(go("natural",61,16),Some("submit"));
     assert_eq!(go("natural",61,0),None);
     assert_eq!(go("natural",63,2),None);
     assert_eq!(go("natural",70,20),None);
-    assert_eq!(go("frozen",150,93),Some("timeout"));
+    assert_eq!(go("natural",150,93),Some("timeout"));
     assert_eq!(endpoint(&json!("natural"),&v,3,61,24,18),None);
     assert_eq!(endpoint(&Value::Null,&v,3,61,24,26),None);
 }
