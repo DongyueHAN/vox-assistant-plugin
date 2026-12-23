@@ -1,0 +1,4 @@
+- insert:
+    - id: vox-memory
+      name: '@vox/dsh-memory'
+      config: {}

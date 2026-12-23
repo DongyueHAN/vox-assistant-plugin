@@ -2,6 +2,10 @@
 
 DSH（DeepSeek Harness）语音助手插件的双端开发源码。这里是**开发用单仓**，不是可直接替换日用版本的安装包。
 
+## DSH 原生插件改写（实施中）
+
+新的原生插件 workspace 位于 `packages/`：`packages/dsh-memory` 是可独立启用的显式长期记忆插件；`packages/dsh-companion` 是小紫的低风险 Agent preset 与原生 Session 桥。当前落点、验证边界，以及复用旧 ASR/TTS 与旧桌宠 renderer 的下一步见 [DSH 原生插件实施记录](docs/vox-native-plugin.md)。旧的 `platforms/` 是语音和桌宠 UI 的实现来源，尚未迁入新主路径。
+
 ## 开发入口
 
 双端集成代码在 `develop`。Windows 和 Mac 分别在 `feature/windows`、`feature/macos` 开发，提交合并请求时请选择 `develop`。默认分支 `main` 暂时只保留项目规范。

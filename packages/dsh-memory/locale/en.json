@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Vox Memory",
+    "description": "Explicit, scoped long-term memories that DSH can consult in later turns. Memories are written only by the user, an explicit remember command, or a user-confirmed proposal; facts and instructions stay separate."
+  }
+}

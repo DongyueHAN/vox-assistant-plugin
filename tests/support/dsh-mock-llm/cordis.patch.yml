@@ -1,0 +1,3 @@
+- insert:
+    - id: vox-mock-llm
+      name: '@vox/dsh-mock-llm'
