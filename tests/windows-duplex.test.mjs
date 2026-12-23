@@ -16,6 +16,51 @@ function fixture(){
   return {ctx,sent,answers,jobs,turns:turnController(ctx),barge:interruptionController(ctx)};
 }
 
+const continuations=[
+  ['我最近在想一个问题','呃怎么提高 a i 的训练效率'],
+  ['有件事想请教你','嗯，呃，为什么海水是咸的'],
+  ['我一直在琢磨一件事','人能不能在月球上种菜'],
+  ['我比较好奇','请问候鸟如何辨认方向'],
+  ['我有个疑惑','如果冬天不开暖气','室内会不会结冰呢'],
+  ['帮我挑一款耳机','预算在五百以内','嗯呃，最好能降噪'],
+  ['推荐一条徒步路线','时间不要超过两小时','啊不对，改成一小时吧'],
+];
+test('prefaces, conditions and revisions keep original ASR text in one turn',()=>{
+  for(const parts of continuations){
+    const {turns,answers,jobs,sent}=fixture();
+    for(const part of parts)turns.assemble(part);
+    jobs.forEach(f=>f());
+    assert.deepEqual(answers,[parts.join('，')]);
+    assert.deepEqual(sent.map(e=>e.t),['heard']);
+  }
+});
+
+test('a complete question following a preface commits immediately in either final order',()=>{
+  for(const [a,b] of continuations.slice(0,4)){
+    for(const reverse of [true,false]){
+      const {turns,answers}=fixture();
+      if(reverse){turns.cross(1,2);turns.collectPair(2,b);turns.collectPair(1,a)}
+      else {turns.assemble(a);turns.assemble(b)}
+      assert.deepEqual(answers,[a+'，'+b]);
+    }
+    const {turns,answers}=fixture();
+    turns.assemble(b,a,700,true);
+    assert.deepEqual(answers,[a+'，'+b]);
+  }
+});
+
+test('topic changes, unrelated questions and protected finals never auto-join',()=>{
+  for(const b of ['嗯，对了今天星期几','换个话题，如何做蛋糕','嗯，好','呃停','呃本机回声','如何查日报','怎么删除文件']){
+    const {turns,sent,answers,jobs}=fixture();
+    turns.assemble('我有个疑问');turns.assemble(b);
+    assert.ok(sent.some(e=>e.t==='sense-review'||e.t==='sense-pair'));
+    jobs.forEach(f=>f());assert.deepEqual(answers,[]);
+  }
+  const {turns,sent}=fixture();
+  turns.cross(1,2);turns.collectPair(1,'今天的日');turns.collectPair(2,'呃报');
+  assert.deepEqual(sent.map(x=>x.t),['sense-review','sense-review']);
+});
+
 test('multiple clauses stay ordered and a stale timer cannot duplicate them',()=>{
   const {turns,answers,jobs}=fixture();
   const parts=['推荐几首钢琴曲','最好轻快一点','不对，还是慢一点吧'];

@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {fitsVoiceText} from '../text-budget.mjs';
 import {acceptsNewHistoryText} from '../history-v1.mjs';
-import {holdMs,related} from './continuation.mjs';
+import {content,holdMs,related} from './continuation.mjs';
 import {stopCommand} from './interruption.mjs';
 
 // One pending draft and at most two unresolved finals per owner socket.
@@ -18,12 +18,11 @@ export function turnController(ctx){
     send('heard',{turn:ctx.turn,text});
     void answer(text);
   }
-  function assemble(text,prior=null,quiet=700,interrupting=false){
+  function assemble(text,prior=null,quiet=700,interrupting=false,count=1){
     const prev=dropDraft();
-    let count=1;
     if(prev){
       if(related(prev.text,text)&&safePair([prev.text,text])){
-        text=combined([prev.text,text]);count=prev.count+1;
+        text=combined([prev.text,text]);count+=prev.count;
       }else{
         if(safePair([prev.text,text])){
           pair={ids:[],parts:[prev.text,text]};
@@ -80,7 +79,7 @@ export function turnController(ctx){
     if(natural()&&related(...p.parts)){
       clearPair(false);
       if(ctx.busy)beginCapture({senseId:id});
-      if(!ctx.closed)assemble(combined(p.parts));
+      if(!ctx.closed)assemble(combined(p.parts),null,700,false,2);
       return true;
     }
     dropDraft(true);offerPair(p);return true;
@@ -94,7 +93,11 @@ export function turnController(ctx){
   function safePair(parts){
     // Check both sides of the boundary and the unpunctuated join too,
     // so e.g. “日” + “报” cannot be disguised by a separator.
-    return parts.every(ordinary)&&ordinary(combined(parts))&&ordinary(parts.join('').replace(/[\p{P}\s]/gu,''));
+    if(!parts.every(ordinary)||!ordinary(combined(parts))||!ordinary(parts.join('').replace(/[\p{P}\s]/gu,'')))return false;
+    if(!natural())return true;
+    // Check the same filler-free boundary that the continuation policy sees.
+    const views=parts.map(s=>content(s)||s);
+    return views.every(ordinary)&&ordinary(views.join(''));
   }
   function submitReviewed(text,followUp=null){
     if(!ordinary(text)){send('sense-review',{turn:ctx.turn,text});return}
