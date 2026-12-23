@@ -71,6 +71,18 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     box.querySelector('p.vp-note:last-child').textContent='本机规则测试回复 · 非大模型。不用网络或 API Key，音频不落盘。收起即结束。';
   }
   const chooser=dshModels?g.VoxPurpleDshChooser?.mount(box,{modelWake:wakeWord?event=>start(event,true,true):null,openJournal}):null;
+  const mode=document.createElement('select'),modeInfo=document.createElement('small');
+  if(chooser){
+    const label=document.createElement('label');
+    label.append('语音交互模式 ',mode);
+    mode.add(new Option('经典模式','classic'));
+    mode.add(new Option('自然全双工（实验性）','natural'));
+    modeInfo.setAttribute('role','status');
+    mode.onchange=()=>{
+      modeInfo.textContent=mode.value==='natural'?'手动开麦时启用。需要本机增强组件，缺少时沿用经典模式。':'';
+    };
+    at('config').append(label,modeInfo);
+  }
   if(noKeyTest){
     box.dataset.flavor='test';
     box.querySelector('h2').textContent='无 Key 测试版 · 非大模型';
@@ -95,8 +107,22 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     const short=cp.slice(0,108).join('');
     return short+(cp.length>108||segments.length>limit?'…':'');
   }
+  // Renderer-local, opt-in observers. No window broadcast or transcript storage.
+  const observers=new Set();
+  let snapshot=Object.freeze({state:'idle',listening:false,paused:false,level:0,caption:''});
+  box.subscribeVoice=fn=>{
+    if(typeof fn!=='function')throw TypeError('voice listener');
+    fn(snapshot);observers.add(fn);return ()=>observers.delete(fn);
+  };
+  function signalVoice(state,run,changes={}){
+    snapshot=Object.freeze({state,turn:run?.turn||0,listening:!!run?.stream,
+      paused:!!run?.paused,level:0,caption:run?snapshot.caption:'',at:performance.now(),...changes});
+    for(const fn of observers)try{fn(snapshot)}catch{}
+  }
   function paint(next,line,run=current){
     phase=next;
+    signalVoice(!run?'idle':run.paused?'paused':next==='capture'?'listening':next,run,
+      {caption:next==='speaking'?line:''});
     box.closest('.vox-purple')?.classList.toggle('vp-voice-active',!!run);
     if(run&&dshModels)box.querySelector('h2').textContent='连续语音';
     if(!run&&dshModels)box.querySelector('h2').textContent='语音对话';
@@ -109,6 +135,8 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     at('wake').textContent=run?.wake?'关闭唤醒并关麦':'启用本地唤醒';
     at('interrupt').hidden=!run||!['speaking','thinking'].includes(next);
     key.disabled=save.disabled=!!run;
+    mode.disabled=!!run;
+    if(!run)mode.onchange?.();
     if(next==='error'&&!run)chooser?.cancelConfirmation?.();
     chooser?.setBusy(!!run);
     onPhase(next,line,!!run);
@@ -133,6 +161,40 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
   clearReview.type='button';clearReview.textContent='清除这些转写';
   senseReview.append(reviewLabel,reviewRows,clearReview);
   failedSpeechBox.after(senseReview);
+  const pairBox=document.createElement('section');
+  pairBox.className='vp72-voice-failed';pairBox.hidden=true;
+  pairBox.setAttribute('aria-label','两段续说待确认');
+  senseReview.after(pairBox);
+  function clearPairBox(){
+    pairBox.hidden=true;pairBox.replaceChildren();delete pairBox.dataset.id;
+  }
+  function showPair(run,m){
+    if(!run.epoch||run.wake||m.turn!==run.turn||typeof m.id!=='string'||
+      !Array.isArray(m.parts)||m.parts.length!==2||
+      !m.parts.every(x=>typeof x==='string'&&x.trim()&&Array.from(x).length<=2000))return;
+    clearPairBox();pairBox.dataset.id=m.id;
+    const caption=document.createElement('p');
+    caption.textContent='听到两段话，还没发送。分开发送时，第一条回答播完再发第二条。';
+    pairBox.append(caption);
+    m.parts.forEach((text,i)=>{
+      const line=document.createElement('p');
+      line.dataset.vp72VoiceText='';
+      line.textContent=(i+1)+' · '+text;pairBox.append(line);
+    });
+    for(const [action,title] of [['merge','合并发送'],['split','分开发送'],['discard','丢弃']]){
+      const btn=document.createElement('button');
+      btn.type='button';btn.textContent=title;
+      btn.onclick=event=>{
+        if(!event.isTrusted||current!==run||m.turn!==run.turn||pairBox.dataset.id!==m.id)return;
+        if(!send(run,{t:'sense-pair-choice',id:m.id,turn:m.turn,action})){
+          stop('语音连接已断开。',true);return;
+        }
+        for(const button of pairBox.querySelectorAll('button'))button.disabled=true;
+      };
+      pairBox.append(btn);
+    }
+    pairBox.hidden=false;onLayout();
+  }
   function clearSenseReview(){
     reviewRows.replaceChildren();senseReview.hidden=true;
   }
@@ -178,7 +240,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
   };
   vp72('clear').onclick=event=>{if(event.isTrusted)clearFailedSpeech()};
   function stop(message='已结束，麦克风已关闭。',asError=false,recoveryCode=''){
-    const run=current;current=null;pendingQueue?.release();clearSenseReview();
+    const run=current;current=null;pendingQueue?.release();clearSenseReview();clearPairBox();
     if(run){
       clearTimeout(run.pending);clearTimeout(run.quiet);
       stopAudio(run);cancelCue(run,false);
@@ -190,6 +252,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
       run.releaseMediaGuards?.();
       run.stream?.getTracks().forEach(track=>{track.onended=null;track.onmute=null;track.stop()});
       if(run.context && run.context.state!=='closed')run.context.close().catch(()=>{});
+      run.output?.close().catch(()=>{});
       if(run.socket){
         try{if(run.socket.readyState===1)run.socket.send(JSON.stringify(run.epoch?{t:'stop',epoch:run.epoch}:{t:'stop'}))}catch{}
         try{run.socket.close()}catch{}
@@ -201,6 +264,14 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     if(recover)chooser.showRecovery();
   }
   function stopAudio(run){
+    clearTimeout(run.pauseTimer);
+    if(run.paused){
+      run.paused=false;
+      run.output?.resume().catch(()=>{});
+    }
+    if(run.duplexGain){
+      run.duplexGain.disconnect();run.duplexGain=null;
+    }
     for(const source of run.sources){
       source.onended=null;
       try{source.stop();source.disconnect()}catch{}
@@ -327,7 +398,9 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
       if(current!==run||!run.sources.size){onMouth(0);return}
       run.analyser.getByteTimeDomainData(pcm);
       let sq=0;for(const sample of pcm)sq+=((sample-128)/128)**2;
-      onMouth(Math.min(1,Math.max(0,(Math.sqrt(sq/pcm.length)-.01)*5)));
+      const level=run.paused?0:Math.min(1,Math.max(0,(Math.sqrt(sq/pcm.length)-.01)*5));
+      onMouth(level);
+      if(observers.size)signalVoice(run.paused?'paused':'speaking',run,{level});
       run.animation=requestAnimationFrame(sample);
     }
     run.animation=requestAnimationFrame(sample);
@@ -356,6 +429,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     const first=run.sources.values().next().value;
     if(!first?.caption||current!==run)return;
     main.textContent=run.lastSentence=first.caption;
+    signalVoice(run.paused?'paused':'speaking',run,{caption:first.caption});
     main.scrollTop=0;
     first.caption=null;
   }
@@ -366,7 +440,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     const data=new DataView(buffer);
     const turn=data.getUint32(0);
     if(turn!==run.turn||turn<=run.fence||run.epoch&&(!run.playbackId||data.getUint32(4)!==run.playbackId))return;
-    const audio=run.context;
+    const audio=run.output||run.context;
     if(run.epoch&&run.playbackBlocked===run.playbackId)return;
     const lead=(run.epoch?purpleWire.playbackLeadMs:purpleWire.legacyPlaybackLeadMs)/1000;
     if(run.next+((buffer.byteLength-header)/(purpleWire.rateHz*purpleWire.bytesPerSample))>audio.currentTime+lead){
@@ -380,7 +454,12 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     const pcm=audio.createBuffer(1,(buffer.byteLength-header)/2,purpleWire.rateHz),view=pcm.getChannelData(0);
     for(let i=0;i<view.length;i++)view[i]=data.getInt16(header+i*2,true)/32768;
     const source=audio.createBufferSource();
-    source.buffer=pcm;source.connect(run.analyser||audio.destination);
+    source.buffer=pcm;
+    if(!run.duplexGain){
+      run.duplexGain=audio.createGain();
+      run.duplexGain.connect(run.analyser||audio.destination);
+    }
+    source.connect(run.duplexGain);
     source.caption=run.nextSentence;run.nextSentence=null;
     run.sources.add(source);displaySource(run);
     const atTime=Math.max(run.next,audio.currentTime+.015);
@@ -427,10 +506,11 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
         permissions:navigator.permissions,wake:run.wake,
       });
       if(current!==run)return;
-      if(box.closest('.vox-purple')?.querySelector('[data-renderer="live2d"]')){
-        run.analyser=audio.createAnalyser();
+      if(run.output||box.closest('.vox-purple')?.querySelector('[data-renderer="live2d"]')){
+        const out=run.output||audio;
+        run.analyser=out.createAnalyser();
         run.analyser.fftSize=256;
-        run.analyser.connect(audio.destination);
+        run.analyser.connect(out.destination);
       }
       run.capture=audio.createMediaStreamSource(stream);
       run.input=new AudioWorkletNode(audio,'vox-purple-capture',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});
@@ -488,7 +568,13 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     paint('starting',cloudWake?'正在准备模型唤醒；待命只在本机处理。':wake?'正在准备本机唤醒；不会使用 DSH 模型。':'正在连接本机语音服务…',run);
     try{
       run.context=new (g.AudioContext||g.webkitAudioContext)({latencyHint:'interactive'});
-      run.resume=run.context.resume();
+      if(!wake&&chooser&&mode.value==='natural'){
+        try{
+          run.output=new (g.AudioContext||g.webkitAudioContext)({latencyHint:'interactive'});
+          wire.duplex='natural';
+        }catch{modeInfo.textContent='独立播放不可用，本次使用经典模式。'}
+      }
+      run.resume=Promise.all([run.context.resume(),run.output?.resume()]);
       run.resume.catch(()=>{});
       const ws=run.socket=openSocket(path+'/call');
       ws.binaryType='arraybuffer';
@@ -511,6 +597,47 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
             run.epoch=m.epoch;return;
           }
           if(run.epoch&&m.epoch!==run.epoch)return;
+          if(m.t==='duplex-mode'){
+            if(event.isTrusted&&run.epoch){
+              modeInfo.textContent=m.mode==='natural'?'自然全双工已启用。':'增强组件不可用，本次使用经典模式。';
+              if(m.mode==='classic')hint(modeInfo.textContent);
+            }
+            return;
+          }
+          if(m.t==='gain'){
+            const audio=run.output||run.context;
+            if(!run.epoch||m.turn!==run.turn||m.turn<=run.fence||m.playbackId!==run.playbackId)return;
+            if(!run.duplexGain){
+              run.duplexGain=audio.createGain();
+              run.duplexGain.connect(run.analyser||audio.destination);
+            }
+            const param=run.duplexGain.gain;
+            param.cancelScheduledValues(audio.currentTime);
+            param.setTargetAtTime(m.soft?0.23:1,audio.currentTime,0.012);
+            if(m.pause&&run.output){
+              clearTimeout(run.pauseTimer);
+              if(m.soft){
+                signalVoice('ducking',run);
+                run.pauseTimer=setTimeout(()=>{
+                  if(current!==run||m.turn!==run.turn||m.playbackId!==run.playbackId||m.turn<=run.fence)return;
+                  run.paused=true;
+                  audio.suspend().then(()=>{
+                    if(current===run&&run.paused){
+                      signalVoice('paused',run);
+                      if(run.senseTiming)console.debug('xiaozi-paused',run.turn,performance.now());
+                    }
+                  }).catch(()=>{if(current===run)stop('暂停播放失败。',true)});
+                },32);
+              }else if(run.paused){
+                run.paused=false;
+                signalVoice('recovering',run);
+                audio.resume().then(()=>{
+                  if(current===run&&run.turn===m.turn&&!run.paused)signalVoice(phase,run);
+                }).catch(()=>{if(current===run)stop('恢复播放失败。',true)});
+              }
+            }
+            return;
+          }
           if(m.t==='warming'){paint('warming',run.wake?'加载本机唤醒模型…':'加载本机识别与语音合成…',run);return}
           if(run.wake&&m.t==='standby-loading'){run.awaitingStandby=true;standby(run,true);return}
           if(run.wake&&m.t==='standby'&&Number.isSafeInteger(m.turn)){
@@ -533,6 +660,14 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
               run.senseTiming=true;
               console.debug('xiaozi-sense-clock',{turn:m.turn,phase:m.phase,ms:m.ms,value:m.value});
             }
+            return;
+          }
+          if(m.t==='sense-pair'){
+            if(event.isTrusted)showPair(run,m);
+            return;
+          }
+          if(m.t==='sense-pair-end'){
+            if(event.isTrusted&&m.id===pairBox.dataset.id)clearPairBox();
             return;
           }
           if(m.t==='sense-review'){
@@ -571,6 +706,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
           if(!Number.isSafeInteger(m.turn)||m.turn<run.turn)return;
           if(m.t==='capture'&&m.turn>run.turn){
             if(run.epoch&&(!Number.isSafeInteger(m.captureId)||m.captureId<=(run.captureId||0)))return;
+            if(m.interrupted)signalVoice('interrupted',run);
             run.captureId=m.captureId;run.playbackId=null;
             if(['too-long','asr-overload','segment-failed'].some(code=>notice.textContent===errors[code]))hint();
             clearTimeout(run.quiet);stopAudio(run);
@@ -695,6 +831,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     },
     catalogueReady(provider,models){chooser?.catalogueReady?.(provider,models)},
     snapshot:()=>({phase,turn:current?.turn??0,active:!!current,wakeArmed:!!current?.wake,cloudWake:!!current?.cloudWake,memory:!!current?.memory,mic:!!current?.stream,sources:current?.sources.size??0}),
-    dispose(){disposed=true;stop();clearFailedSpeech();unwatchWork?.();unwatchPending?.();pendingQueue?.reset();chooser?.dispose();key.value='';document.removeEventListener('visibilitychange',inactive);document.removeEventListener('freeze',onFreeze);g.removeEventListener('pagehide',onFreeze)}
+    subscribeVoice:box.subscribeVoice,
+    dispose(){disposed=true;stop();signalVoice('idle',null);observers.clear();delete box.subscribeVoice;clearFailedSpeech();unwatchWork?.();unwatchPending?.();pendingQueue?.reset();chooser?.dispose();key.value='';document.removeEventListener('visibilitychange',inactive);document.removeEventListener('freeze',onFreeze);g.removeEventListener('pagehide',onFreeze)}
   };
 }

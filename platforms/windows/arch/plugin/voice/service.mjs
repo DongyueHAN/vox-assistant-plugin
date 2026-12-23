@@ -5,11 +5,15 @@ import {wire,writePcmHeader} from './wire-contract.mjs';
 import {fitsVoiceText} from './text-budget.mjs';
 import {acceptsNewHistoryText} from './history-v1.mjs';
 import {senseLedger} from './sense-ledger.mjs';
+import {restricted} from './duplex/continuation.mjs';
+import {turnController} from './duplex/controller.mjs';
 import {parsePurpleWorkCommand} from './work-intent.mjs';
 import {readFileSync} from 'node:fs';
 import {WebSocketServer,WebSocket} from '../vendor/ws/wrapper.mjs';
 import {settings,LIVE} from './settings.mjs';
 import {pipeWorker} from './process.mjs';
+import {duplexWorker,options} from './duplex/worker.mjs';
+import {interruptionController,stopCommand,classifyOverlap} from './duplex/interruption.mjs';
 import {englishReadIntent,englishContextSpeechSpan} from './english-context.mjs';
 import {filenameSpeechSpan,filenameReplyIntent} from './filename-speech.mjs';
 import {numericSpeechSpan,numericReplyIntent,naturalNumericReplyKind} from './numeric-speech.mjs';
@@ -73,8 +77,33 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
 
   function open(ws){
     let closed=false,receivedStart=false,ready=false,asr,tts,config,history,englishWords;
+    let duplex=null,requested=false;
     let protocol=0;const epoch=randomUUID();
     let captureId=0,playbackId=0;
+    function startAsr(aid){
+      const receive=e=>{
+        if(aid!==asrGeneration||closed)return;
+        if(e.t==='duplex-mode'){
+          if(e.mode==='classic'){
+            duplex=null;
+            // Finish the in-flight overlap against its own playback owner.
+            // Dropping it here could submit a final over a still-live reply.
+            barge.restore();turns.reset();
+          }
+          send('duplex-mode',{mode:e.mode});return;
+        }
+        onAsr(e);
+      };
+      const fault=e=>{if(aid===asrGeneration)fail(e)};
+      if(requested&&wake==='off'){
+        duplex=senseEnabled()?options():null;
+        if(!duplex)send('duplex-mode',{mode:'classic'});
+      }
+      if(!duplex||!senseEnabled()||wake!=='off')return startWorker(config.asr,receive,fault);
+      return duplexWorker(startWorker,config.asr,receive,fault,duplex,()=>({
+        epoch,turn,captureId,playbackId,generating:!!activity&&!activity.modelDone
+      }));
+    }
     const sense=senseLedger({timeoutMs:SENSE_DECODER_DEADLINE_MS}),senseDeadlines=new Map();
     // Local-only opt-in. No text, provider, or persistent trace.
     const timing=process.env.PURPLE_TIMING==='1';
@@ -92,9 +121,36 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       }
       return null;
     }
-    let senseCapture=0;
+    let senseCapture=0,overlapId=0;
+    const natural=()=>!!duplex;
+    let duckTimer;
+    const turns=turnController({
+      get turn(){return turn},get closed(){return closed},get speech(){return speech},
+      get busy(){return !!(activity||playing)},get journal(){return !!config?.journal},
+      planInput,send,answer,beginCapture,later,natural
+    });
+    const {dropDraft,commitInput,assemble,clearPair,collectPair,submitReviewed,choosePair,detachFollowUp}=turns;
+    const barge=interruptionController({
+      get turn(){return turn},get owner(){return activity||playing},get journal(){return !!config?.journal},
+      settle(){speech=false;standbyAfterSilence()},beginCapture,send,later,pump,planInput
+    });
+    const {clearCandidate,overlapDecision}=barge;
+    function beginCapture(e){
+      const interrupted=abort('插话结束上一轮');
+      if(closed)return;
+      ++turn;
+      if(timing&&senseEnabled()){
+        timeline={turn,senseId:e.senseId,start:performance.now(),interrupted};
+        trace('capture',interrupted?1:0);
+      }
+      ++captureId;send('capture',{turn,interrupted,...(protocol?{captureId}:{})});
+    }
     function resetSense(){
+      clearTimeout(duckTimer);
+      dropDraft();
+      clearPair(false);
       for(const deadline of senseDeadlines.values())clearTimeout(deadline.timer);
+      barge.reset();overlapId=0;
       senseDeadlines.clear();sense.clear();senseCapture=0;timeline=null;
     }
     function clearSenseDeadline(id){
@@ -103,15 +159,16 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     }
     function expireSense(id,deadline){
       if(closed||senseDeadlines.get(id)!==deadline)return;
+      if(turns.contains(id))clearPair();
       clearSenseDeadline(id);
       sense.discard(id);
       if(senseCapture!==id)return;
       settleSenseCapture(id);
       send('notice',{code:'sense-expired'});
     }
-    function armSenseDeadline(id,ms){
+    function armSenseDeadline(id,ms,quiet=700){
       clearSenseDeadline(id);
-      const deadline={by:performance.now()+ms,timer:null};
+      const deadline={by:performance.now()+ms,timer:null,quiet};
       deadline.timer=later(()=>expireSense(id,deadline),ms);
       senseDeadlines.set(id,deadline);
     }
@@ -123,7 +180,9 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     }
     function settleSenseCapture(id){
       if(senseCapture!==id)return;
+      if(!turns.pending)dropDraft(true);
       senseCapture=0;speech=false;wakeText='';wakePrefix=false;wakeTooLong=false;
+      if(barge.current){clearCandidate();standbyAfterSilence();return}
       if(wake==='warming')settleLocalCue();
       else {send('listening',{turn});standbyAfterSilence()}
     }
@@ -265,6 +324,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     }
     function expirePlayback(complete){
       if(closed||playing!==complete)return;
+      detachFollowUp(complete);
       takePlaying();
       send('turn-error',{turn:complete.id,code:'playback-unconfirmed',...(protocol?{playbackId:complete.playbackId}:{})});
       standbyAfterSilence();
@@ -287,7 +347,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       h.segments.push(...batch.parts.map(part=>spoken(filenameSpeechSpan(englishContextSpeechSpan(numericSpeechSpan(part,h.text,h.modelDone,h.numericIntent),h.text,h.modelDone,h.englishReadMode),h.text,h.modelDone,h.filenameIntent))).filter(Boolean));
     }
     function pump(){
-      if(closed||job||!activity||!ttsReady)return;
+      if(closed||job||!activity||!ttsReady||barge.current?.soft)return;
       // Prepare at most two pieces behind the one active synthesis job.
       // Successful model finish releases the tail; error never does.
       try {
@@ -342,6 +402,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     }
     function abort(reason){
       if(!activity&&!playing&&!job)return false;
+      detachFollowUp(activity||playing);
       if((activity||playing)&&!(activity||playing).local)write('interrupted',reason);
       clearTimeout(modelTimer);modelTimer=null;
       activity?.controller.abort();activity=null;takePlaying();
@@ -349,6 +410,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     }
     function brokenTurn(current,code){
       if(current!==activity||closed)return;
+      detachFollowUp(current);
       // Never silently downgrade an armed model wake after an adapter or media
       // failure. A new authorization is needed after the failure ends the arm.
       if(wake!=='off'&&config.route){fail(code);return}
@@ -365,7 +427,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         'dsh-route','dsh-route-provider','dsh-route-missing','dsh-consent'];
       return mapped.includes(error?.message)?error.message:'model-request';
     }
-    async function answer(text,previous=null){
+    function planInput(text,previous=null){
       // Only a completed local ASR final or an ACK of the prior spoken row
       // can enter this branch. Never classify model output as an instruction.
       // Report/progress never activate a different microphone mode. Blocked private work cannot fall through.
@@ -373,9 +435,16 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       const command=previous||report?null:parsePurpleSpokenAction(text,pendingUntil>Date.now());
       const echo=!previous&&isPendingEcho(text,command||report);
       const pendingScopeDenied=command?.kind==='blocked'&&command.reason==='scope';
-      const localQuery=!echo&&!pendingScopeDenied&&!!config.route&&!!(previous||command);
-      const localReport=!echo&&!!report&&report.kind!=='blocked'&&inChatManualWork&&wake==='off'&&!!config.route;
-      const local=echo||localQuery||pendingScopeDenied||!!report||isWorkQuery(text)||!!config.privacyWork?.(text);
+      const blocked=natural()&&restricted(text);
+      const localQuery=!blocked&&!echo&&!pendingScopeDenied&&!!config.route&&!!(previous||command);
+      const localReport=!blocked&&!echo&&!!report&&report.kind!=='blocked'&&inChatManualWork&&wake==='off'&&!!config.route;
+      const taskLookup=duplex?.smart&&wake==='off'&&/(?:看看|看下|看一下|查一下|有哪些|今天的).{0,18}(?:任务|任務|待办|代办)/u.test(text);
+      const local=echo||localQuery||pendingScopeDenied||!!report||taskLookup||
+        blocked||isWorkQuery(text)||!!config.privacyWork?.(text);
+      return {report,echo,pendingScopeDenied,localQuery,localReport,local};
+    }
+    async function answer(text,previous=null,followUp=null){
+      const {report,echo,pendingScopeDenied,localQuery,localReport,local}=planInput(text,previous);
       if(localQuery)retainPending();
       else if(!local||report||pendingScopeDenied)pendingUntil=0;
       if(!local&&config.journal&&!acceptsNewHistoryText(text)){
@@ -388,6 +457,8 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       }
       if(!local&&wake==='off')write('user',text);
       const h={id:turn,captureId,playbackId:++playbackId,local,numericIntent:!local && (numericReplyIntent(text)||naturalNumericReplyKind(text)),filenameIntent:!local && filenameReplyIntent(text),englishReadMode:!local && englishReadIntent(text),controller:new AbortController(),piece:previous?.piece||0,segments:[],speechBuffer:'',hasAudio:false,modelDone:false,text:''};
+      h.followUp=followUp;
+      if(!local&&natural()&&!followUp){h.input=text;h.started=performance.now()}
       activity=h;
       send('thinking',{turn:h.id,...(protocol?{captureId:h.captureId,playbackId:h.playbackId}:{}),...(!local?{ordinary:true}:{})});
       function feed(fragment,all){
@@ -560,7 +631,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       const aid=++asrGeneration,tid=++ttsGeneration;
       bootTimer=later(()=>fail('engine-timeout'),startupMs);
       try{
-        asr=startWorker(config.asr,e=>{if(aid===asrGeneration)onAsr(e)},e=>{if(aid===asrGeneration)fail(e)});
+        asr=startAsr(aid);
         tts=startWorker(config.tts,e=>{if(tid===ttsGeneration)onTts(e)},e=>{if(tid===ttsGeneration)fail(e)});
       }catch{fail('engine-start')}
     }
@@ -577,14 +648,35 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       if(e.t==='error'){fail('asr-engine');return}
       if(!ready||closed||pendingCue!==null)return;
       const senseMode=senseEnabled();
+      let quiet=700;
+      if(e.t==='hint'&&duplex){
+        const owner=activity||playing;
+        if(!owner||barge.current||speech||!protocol)return;
+        clearTimeout(duckTimer);
+        const hint={turn:owner.id,playbackId:owner.playbackId};
+        send('gain',{...hint,soft:true});
+        duckTimer=later(()=>{
+          if(!barge.current&&owner===(activity||playing))send('gain',{...hint,soft:false});
+        },180);
+        return;
+      }
       let replacing=false;
       if(senseMode){
         const id=e.senseId;
         if(e.t==='onset'){
           for(const previous of senseDeadlines.keys())senseExpired(previous);
           if(closed)return;
-          const {status}=sense.start(id);
+          const {status,previous}=sense.start(id);
           if(status==='invalid')return;
+          clearTimeout(duckTimer);
+          turns.hold();
+          if(status==='full')dropDraft(true);
+          clearPair();
+          detachFollowUp(activity||playing);
+          if(previous&&protocol&&wake==='off'&&duplex?.smart&&!barge.earlyStop){
+            turns.cross(previous,id);
+          }
+          barge.reset();
           // A saturated onset has no ledger slot. Only the newest such
           // onset needs a timer; neither it nor duplicate events extend an
           // older tracked utterance's deadline.
@@ -594,6 +686,9 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
           replacing=speech;
           if(replacing){wakeText='';wakePrefix=false}
           if(status==='full')send('notice',{code:'asr-overload'});
+        }else if(e.t==='partial'){
+          if(senseCapture===id&&sense.has(id)&&!senseExpired(id))overlapDecision(e);
+          return;
         }else if(e.t==='endpoint'){
           if(senseExpired(id))return;
           if(sense.endpoint(id)){
@@ -602,18 +697,23 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
               timeline.quiet=Number.isSafeInteger(e.quietMs)&&e.quietMs>=0&&e.quietMs<=3000?e.quietMs:null;
               trace('endpoint',timeline.quiet);
             }
-            armSenseDeadline(id,SENSE_DECODER_DEADLINE_MS);
+            armSenseDeadline(id,SENSE_DECODER_DEADLINE_MS,Number.isSafeInteger(e.quietMs)?e.quietMs:700);
           }
           return;
         }else if(e.t==='final'){
           if(senseExpired(id))return;
+          quiet=senseDeadlines.get(id)?.quiet??700;
           const decision=sense.finish(id);
+          // A duplicate final for an already collected row must have no effect.
+          if(turns.contains(id)&&decision!=='ignore'&&
+            (decision!=='review'||e.reason||!fitsVoiceText(e.text)||!e.text.trim()))clearPair();
           if(decision==='ignore'){
             // An untracked saturated onset has only its absolute timeout.
             // Ignore unexpected finals without clearing that timer; only a
             // tracked premature final or explicit current overload can settle.
             const premature=sense.discard(id);
             if(!premature&&(id!==senseCapture||e.reason!=='asr-overload'))return;
+            if(turns.contains(id))clearPair();
             clearSenseDeadline(id);
             settleSenseCapture(id);
             send('notice',{code:premature?'segment-failed':'asr-overload'});
@@ -630,7 +730,9 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
             settleSenseCapture(id);
             const text=fitsVoiceText(e.text)?e.text.replace(/\s+/gu,' ').trim():'';
             if(e.reason==='unverified-boundary')send('notice',{code:'unverified-boundary'});
-            if(text)send('sense-review',{turn,text});
+            if(text){
+              if(!collectPair(id,text))send('sense-review',{turn,text});
+            }
             else send('notice',{code:'sense-review-empty'});
             return;
           }
@@ -654,21 +756,27 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       if(e.t==='onset'&&(!speech||replacing)){
         clearTimeout(wakeQuiet);
         speech=true;
-        const interrupted=abort('插话结束上一轮');
-        if(closed)return;
-        ++turn;
-        if(timing&&senseMode){
-          timeline={turn,senseId:e.senseId,start:performance.now(),interrupted};
-          trace('capture',interrupted?1:0);
+        const owner=activity||playing;
+        if(owner&&protocol&&senseMode&&wake==='off'&&duplex?.smart){
+          overlapId=e.senseId;
+          const prior=natural()&&owner.input&&performance.now()-owner.started<4000?owner.input:null;
+          barge.start(owner,prior,e.senseId);
+          return;
         }
-        ++captureId;send('capture',{turn,interrupted,...(protocol?{captureId}:{})});
+        beginCapture(e);
       }else if(e.t==='final'&&speech){
-        speech=false;
         const text=fitsVoiceText(e.text)?(wake==='off'?e.text.replace(/\s+/gu,' ').trim():cleanWakeText(e.text)):'';
         if(typeof e.text==='string'&&!fitsVoiceText(e.text))send('notice',{code:'too-long'});
-        if(!text){send('listening',{turn});standbyAfterSilence();return}
-        send('heard',{turn,text});
-        void answer(text);
+        const prior=barge.current?.prior;
+        if(barge.current&&!overlapDecision({...e,text}))return;
+        speech=false;
+        const control=overlapId===e.senseId&&(stopCommand(text)||/^等一[。！!，,？?]*$/u.test(text));
+        // A revised final cannot undo an abort, but must not route an acknowledgement.
+        const revised=barge.earlyStop&&barge.earlyStop.id===e.senseId&&
+          classifyOverlap({phase:'final',text,question:barge.earlyStop.question})!=='stop';
+        if(!text||control||revised){dropDraft(true);send('listening',{turn});standbyAfterSilence();return}
+        if(natural())assemble(text,prior,quiet,overlapId===e.senseId);
+        else commitInput(text);
       }
     }
     function onTts(e){
@@ -758,7 +866,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         send('warming',{model:config.model});
         bootTimer=later(()=>fail('engine-timeout'),startupMs);
         const aid=++asrGeneration,tid=++ttsGeneration;
-        asr=startWorker(config.asr,e=>{if(aid===asrGeneration)onAsr(e)},e=>{if(aid===asrGeneration)fail(e)});
+        asr=startAsr(aid);
         tts=startWorker(config.tts,e=>{if(tid===ttsGeneration)onTts(e)},e=>{if(tid===ttsGeneration)fail(e)});
       }catch{fail('engine-start')}
     }
@@ -813,10 +921,16 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         if(m.t!=='start'||m.workManual!==true||m.mode!=='model'||m.consent!==true)return fail('protocol');
         inChatManualWork=true;delete m.workManual;
       }
-      if(m.t==='start'&&!receivedStart){start(m);return}
+      if(m.t==='start'&&!receivedStart){
+        if(protocol&&m.duplex==='natural'){
+          requested=true;delete m.duplex;
+        }
+        start(m);return;
+      }
       if(m.t==='arm'&&!receivedStart){arm(m);return}
       if(m.t==='stop'){close();return}
       if(!ready)return fail('protocol');
+      if(protocol&&m.t==='sense-pair-choice'){choosePair(m);return}
       if(m.t==='sleep'&&wake!=='off'){returnStandby();return}
       if(m.t==='cue-done'){
         if(Number.isSafeInteger(m.id)&&m.id===pendingCue)endCue(m.id);
@@ -831,6 +945,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         if(m.turn===activity?.id&&m.playbackId===activity.playbackId)brokenTurn(activity,'playback-overload');
         else if(m.turn===playing?.id&&m.playbackId===playing.playbackId){
           const dropped=takePlaying();
+          detachFollowUp(dropped);
           send('turn-error',{turn:dropped.id,playbackId:dropped.playbackId,code:'playback-overload'});
           standbyAfterSilence();
         }
@@ -843,11 +958,17 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         if(completed.pendingId&&!completed.work)retainPending();
         if(!completed.local){
           remember(completed);write('assistant',completed.text);
+          if(completed.followUp&&!speech&&completed.id===turn){
+            submitReviewed(completed.followUp);return;
+          }
         }else if(completed.pendingId&&completed.more){
           void answer('',completed);return;
         }
         standbyAfterSilence();
+      }else if(m.t==='interrupt'&&m.turn===turn&&barge.current&&barge.current.owner===(activity||playing)){
+        barge.manual();
       }else if(m.t==='interrupt'&&m.turn===turn&&!speech&&(activity||playing)){
+        clearPair();
         abort('手动打断上一轮');if(closed)return;
         ++turn;send('listening',{turn});standbyAfterSilence();
       }
