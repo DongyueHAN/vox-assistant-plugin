@@ -1,5 +1,6 @@
 import {CompanionBridge, CompanionBridgeError, turnCompleted} from './src/bridge.js';
 import {VoiceTurnController} from './src/voice-turn.js';
+import {turnCompletion} from './src/turn-completion.js';
 import {installVoiceHost} from './src/voice-host.js';
 
 export const inject = ['sessionController', 'agents', 'agentPresets', 'llm'];
@@ -18,6 +19,8 @@ const bridges = new WeakMap();
  * Profiles without a web server still get the preset and /vox-chat command.
  */
 export function apply(ctx, config = {}) {
+  // Optional on minimalist hosts. The projection is metadata only and independent of Memory/voice.
+  ctx.inject?.(['sessionProjections'], async sub => { await sub.sessionProjections.register(turnCompletion); });
   const presetId = typeof config.presetId === 'string' && config.presetId ? config.presetId : DEFAULT_COMPANION_PRESET;
   const bridge = new CompanionBridge(ctx, {
     presetId,

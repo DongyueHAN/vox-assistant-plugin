@@ -18,11 +18,13 @@
 | `duplexHome` | 可选，Windows 原自然全双工的本地 Python 运行时与模型根（含 `Scripts/python.exe`、`models/`）。经典模式不需要；增强模式不可用时沿用原降级逻辑。 |
 | `renderAssets` | 可选，本机原素材目录：`portrait.webp`、`mark.webp`，以及本平台的 `wake-1.pcm` 至 `wake-3.pcm`（平铺，或在 `windows/` / `macos/` 内）。只配两张原图也可以。宿主按原件的尺寸、SHA-256 核验，失败时使用中性 UI，不会加载任意媒体。 |
 | `speechStream` | `live`（默认）：首句齐了就交给原 TTS，不等模型结束。`committed`：只朗读 DSH 已提交的无工具文本，换取更严格的内容确定性。 |
+| `completionCue` | 默认 `bell`，复用小紫已有的固定通知铃；也可显式选 `wake-1`、`wake-2`、`wake-3` 中的一段本机已校验音频。未配齐时仍用原铃。不在插件中打包用户音频。 |
 
-四项都可省略；对应环境变量 `VOX_ENGINE_ROOT`、`VOX_DUPLEX_HOME`、`VOX_RENDER_ASSETS`、`VOX_SPEECH_STREAM` 的优先级高于文件。模型根不配时按旧逻辑在包内查找，缺模型时不可通话；无已授权素材时保留中性 UI。只选信任的本地装配目录，宿主会以当前用户权限启动其中的 worker。平台装配来源见仓库里的 `docs/windows-portable-rebuild.md` 和 `docs/macos-developer-assembly.md`。
+以上均可省略；前四项对应环境变量 `VOX_ENGINE_ROOT`、`VOX_DUPLEX_HOME`、`VOX_RENDER_ASSETS`、`VOX_SPEECH_STREAM` 的优先级高于文件。模型根不配时按旧逻辑在包内查找，缺模型时不可通话；无已授权素材时保留中性 UI。只选信任的本地装配目录，宿主会以当前用户权限启动其中的 worker。平台装配来源见仓库里的 `docs/windows-portable-rebuild.md` 和 `docs/macos-developer-assembly.md`。
 
 ## 语音、会话、回执的边界
 
+- 普通原生会话的成功结束按宿主已提交的 `turn/end`（`completed`）提示；界面只接收完成游标，不读聊天内容。查看其他会话时仍可提示，重连、刷新不补响历史。铃声受现有「提示音」按钮、浏览器首次交互和系统输出状态控制；实时语音已有播放链路，不再叠加铃声。此功能不依赖记忆插件或会话检索开关。
 - 输入走原采集、VAD/KWS、ASR 状态机，不使用操作系统默认的朗读/听写来替代原 worker。经典/自然全双工、续说、打断和播放回执继续由旧 service 统一管理。
 - 原生模式：给专用 `vox-companion` preset 创建独立会话，按用户选择绑定该会话的模型。RC.5 的 `agent/assistant-stream` 通过本请求的 RPC ID、turn、attempt 与 revision 筛选，仅把可见文本交回原分句器。推理和工具参数不进朗读；不重复播放 durable commit。用户打断后清理旧代次并取消自己的原生请求。
 - 提前朗读无法预知模型后来要重试、改写或调用工具。尚未交给 worker 的草稿可撤回；已经下发的语音不能“收回”，此时停止这次播报，不把新回答拼到已播放部分，也不记为已确认对话。不能接受猜测性首句时使用 `committed`。打字模式始终以提交文本为准。

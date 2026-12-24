@@ -93,11 +93,12 @@ export function createMemoryEngine({
     await revisions.put(revisionKey(record.id, record.revision), snapshot(record));
   }
 
-  function newRecord({id, scope, kind, text, source, promptEligible = true, at = now(), candidateId = null, writeId = null}) {
+  function newRecord({id, scope, originScope, kind, text, source, promptEligible = true, at = now(), candidateId = null, writeId = null}) {
     return {
       schemaVersion: SCHEMA_VERSION,
       id,
       scope: assertScope(scope),
+      ...(originScope&&originScope!==scope?{originScope:assertScope(originScope)}:{}),
       kind: assertKind(kind),
       text: assertText(text),
       state: 'active',
@@ -245,19 +246,23 @@ export function createMemoryEngine({
       .sort((a, b) => a.revision - b.revision);
   }
 
-  function activeForScopeSync(scope, at = now()) {
+  function activeRows(scope, at) {
     assertScope(scope);
-    return [...records.entries()].map(([, record]) => clone(record)).filter((record) =>
+    return [...records.entries()].map(([, record]) => record).filter((record) =>
       record.scope === scope && record.state === 'active' &&
       record.validFrom <= at && (record.validTo === null || record.validTo > at));
   }
+
+  function activeForScopeSync(scope,at=now()){return activeRows(scope,at).map(clone);}
 
   async function activeForScope(scope, at = now()) {
     return activeForScopeSync(scope, at);
   }
 
   function promptForScopeSync(scope, {at = now(), maxChars = injectionChars, searchAvailable = true} = {}) {
-    const active = activeForScopeSync(scope, at);
+    // Compilation is pure and returns strings/IDs, never the stored rows.
+    // Avoid copying evidence and archived version payloads just to build a short prompt.
+    const active = activeRows(scope, at);
     return compileInjection(active, {now: at, maxChars, searchAvailable});
   }
 
@@ -265,13 +270,13 @@ export function createMemoryEngine({
     return promptForScopeSync(scope, options);
   }
 
-  async function search({scope, query, limit = 8, includeInactive = false}) {
+  async function search({scope, query, kind, limit = 8, includeInactive = false}) {
     assertScope(scope);
     const at = now();
-    const pool = [...records.entries()].map(([, record]) => clone(record)).filter((record) =>
-      record.scope === scope && (includeInactive || (record.state === 'active' &&
+    const pool = [...records.entries()].map(([, record]) => record).filter((record) =>
+      record.scope === scope && (!kind||record.kind===kind) && (includeInactive || (record.state === 'active' &&
         record.validFrom <= at && (record.validTo === null || record.validTo > at))));
-    return searchRecords(pool, query, {limit});
+    return clone(searchRecords(pool, query, {limit}));
   }
 
   async function proposeCandidate({scope, kind = 'fact', text, targetId = null, source, idempotencyKey}) {
@@ -332,7 +337,7 @@ export function createMemoryEngine({
       if (candidate.targetId === null) {
         record = newRecord({
           id: stableId('mem', `candidate:${id}`),
-          scope: candidate.scope,
+          scope: candidate.scope, originScope:candidate.originScope,
           kind: candidate.kind,
           text: candidate.text,
           source,
@@ -426,7 +431,7 @@ export function createMemoryEngine({
       if (write.targetId === null) {
         record = await insertRecord(newRecord({
           id: stableId('mem', `write:${id}`),
-          scope: write.scope,
+          scope: write.scope, originScope:write.originScope,
           kind: write.kind,
           text: write.text,
           source: write.source,

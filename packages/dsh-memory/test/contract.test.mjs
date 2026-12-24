@@ -26,7 +26,7 @@ async function fixture(answer,{bText='更喜欢无糖茶',evidence=false}={}){
  const calls=[],route=()=>({provider:'mock',model:'proof'});
  const llm=()=>({async prepareCall(){return {config:{},async *stream(o){calls.push(o);const text=await answer({a,b,c,i,engine,tables});yield {type:'text-delta',text};yield {type:'finish',reason:{kind:'stop'}}}}}});
  const organizer=createOrganizer({engine,runs:tables.runs,route,llm}),handle=createMemoryAdmin({engine,organizer});
- const payload=()=>({type:'organize',scope,manual:true,requestId:randomUUID(),...route()});
+ const payload=()=>({type:'organize',scopeContract:6,scope,manual:true,requestId:randomUUID(),...route()});
  return {engine,tables,a,b,c,i,calls,add,payload,handle,organizer,run:(p=payload(),peer=owner)=>handle('action',p,sig,peer)};
 }
 const merge=({a,b})=>({op:'merge',keep:ref(a),remove:[ref(b)]});
@@ -92,7 +92,7 @@ test('history: no scanning or copies, explicit per-source grant, verbatim visibl
  f.ask.data.content[0].text='今天适合买什么？';assert.equal((await f.search()).results.length,1);assert.equal(f.reads.length,2);
  f.ask.data.content[0].text='不要查历史，直接回答';await assert.rejects(f.search);assert.equal(f.reads.length,2);
  f.ask.data.content[0].text='回顾历史';f.ask.data.source.principal={kind:'guest'};await assert.rejects(f.search);
- delete f.ask.data.source.principal;f.groups[0].sessionIds=['regular'];f.groups.push({id:'B',sessionIds:['xiaozi']});assert.deepEqual((await f.search()).results,[]);assert.equal(f.reads.length,2);
+ delete f.ask.data.source.principal;f.groups[0].sessionIds=['regular'];f.groups.push({id:'B',sessionIds:['xiaozi']});assert.equal((await f.search()).results.length,1,'native workspace placement is not a personal memory partition');assert.equal(f.reads.length,3);
  f.groups.pop();f.groups[0].sessionIds.push('xiaozi');await f.access.revoke(scope,'regular');assert.deepEqual((await f.search()).results,[]);
 });
 test('history revoke during read and private/inherited source fail closed',async()=>{

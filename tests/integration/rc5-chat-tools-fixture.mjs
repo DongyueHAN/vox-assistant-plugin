@@ -99,7 +99,7 @@ export function apply(ctx){
  async function run(){
   if(phase==='seed-v4'){
    assert.equal(ctx.configEditor.entries().some(e=>e.options.id==='vox-memory-local'),false);
-   const {chattoolconfig,...v4tables}=memoryDomainSpec.tables;
+   const {chattoolconfig,couplings,scopeupgrade,...v4tables}=memoryDomainSpec.tables;
    const domain=await ctx.storageDomain.open({name:'vox_memory',version:4,compatibleVersions:[1,2,3],layout:'per-record',tables:v4tables});
    try{const record={id:'mem_fixture_v4',schemaVersion:1,scope:'workspace:legacy-v4',kind:'fact',state:'active',revision:1,text:'Synthetic prior v4 memory',source:{kind:'user',actor:'fixture-v4'},promptEligible:true,candidateId:null,writeId:null,validFrom:1,validTo:null,createdAt:1,updatedAt:1};await domain.table('records').put(record.id,record);await domain.table('revisions').put(record.id+'__00000001',record);}finally{await domain.close()}
    return {passed:true,phase,priorDomainVersion:4,tables:Object.keys(v4tables),localHttpPosts:0,cases:[]};
@@ -157,7 +157,7 @@ export function apply(ctx){
   let source=checkpoint.source,old=checkpoint.old,fresh=checkpoint.fresh;
   const observations={};
   if(phase==='exercise'){
-   const migrated=await rpc('state');assert.equal(migrated.schemaVersion,5);assert.ok(migrated.records.some(r=>r.id==='mem_fixture_v4'&&r.scope==='workspace:legacy-v4'&&r.text==='Synthetic prior v4 memory'&&r.revision===1));observations.v4RecordPreserved=true;
+   const migrated=await rpc('state');assert.equal(migrated.schemaVersion,6);assert.ok(migrated.records.some(r=>r.id==='mem_fixture_v4'&&r.scope==='personal'&&r.originScope==='workspace:legacy-v4'&&r.text==='Synthetic prior v4 memory'&&r.revision===1));observations.v4RecordPreserved=true;
    const before=cfg();assert.deepEqual(allowed(before),['web_search','web_fetch']);
    await edit(c=>({...c,description:'Synthetic user customized chat description'}));const baseline=cfg();
    const initial=await status();assert.equal(initial.available,true);assert.equal(initial.enabled,false);assert.equal(initial.profile,'voxproof');assert.deepEqual(initial.uncertain,[]);assert.equal(initial.restartRequired,true);const initialConfig=cfg();
@@ -203,7 +203,7 @@ export function apply(ctx){
    assert.deepEqual(cfg(),checkpoint.enabled);await reopen(old);await scriptedCase(chat,old,source,'chat-memory-plugin-absent',false,false,false,true);
    const freshWithoutPlugin=await make(chat);await scriptedCase(chat,freshWithoutPlugin,source,'new-chat-memory-plugin-absent',false);observations.allowStillConfigured=allowed(cfg());assert.equal(ctx.configEditor.entries().some(e=>e.options.id==='vox-memory-local'),false);await ctx.configEditor.insert({id:'vox-memory-local',name:new URL('../../packages/dsh-memory/index.js',import.meta.url).href,config:{}});
   }else if(phase==='cleanup'){
-   assert.deepEqual(cfg(),checkpoint.enabled);const ownershipBefore=await status();assert.deepEqual(new Set(ownershipBefore.owned),new Set(tools));await action('wipe',{scope:'personal',confirmText:'DELETE'});const ownershipAfter=await status();assert.deepEqual(ownershipAfter.owned,ownershipBefore.owned);assert.equal(ownershipAfter.revision,ownershipBefore.revision);assert.deepEqual(cfg(),checkpoint.enabled);const postWipe=await rpc('state');assert.ok(!postWipe.records.some(r=>r.scope==='personal'));assert.ok(postWipe.records.some(r=>r.id==='mem_fixture_v4'));observations.memoryWipePreservesConfigOwnership=true;await action('add',{scope:'personal',kind:'fact',text:memoryText});await setConfig(false);assert.deepEqual(cfg(),checkpoint.removed);const next=await make(chat);await setReceiver(next,true);await scriptedCase(chat,next,source,'final-cleanup-chat',false,true);
+   assert.deepEqual(cfg(),checkpoint.enabled);const ownershipBefore=await status();assert.deepEqual(new Set(ownershipBefore.owned),new Set(tools));assert.equal((await rpcResult('action',{type:'wipe',scope:'personal',confirmText:'DELETE'})).ok,false);await action('wipe',{scope:'personal',scopeContract:6,confirmText:'DELETE'});const ownershipAfter=await status();assert.deepEqual(ownershipAfter.owned,ownershipBefore.owned);assert.equal(ownershipAfter.revision,ownershipBefore.revision);assert.deepEqual(cfg(),checkpoint.enabled);const postWipe=await rpc('state');assert.ok(!postWipe.records.some(r=>r.scope==='personal'));assert.ok(!postWipe.records.some(r=>r.id==='mem_fixture_v4'));observations.memoryWipePreservesConfigOwnership=true;await action('add',{scope:'personal',kind:'fact',text:memoryText});await setConfig(false);assert.deepEqual(cfg(),checkpoint.removed);const next=await make(chat);await setReceiver(next,true);await scriptedCase(chat,next,source,'final-cleanup-chat',false,true);
   }else if(phase==='home-refusal'||phase==='launch-refusal'){
    const before=cfg();const file=ctx.configEditor.documentPath,profileBefore=readFileSync(file,'utf8');const s=await status();
    assert.equal(s.available,false);assert.equal(s.canEnable,false);const response=await requestConfigure(true,s.revision);assert.ok(!response.ok,'non-profile setting unexpectedly writable');

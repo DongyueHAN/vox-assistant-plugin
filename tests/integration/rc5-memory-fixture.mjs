@@ -62,12 +62,14 @@ export function apply(ctx){
    return {passed:true,phase,sessionId,blankSessionId,workspaceId:workspace.id,workspaceScope:'workspace:'+encodeURIComponent(workspace.id)};
   }
   if(phase==='seed-v3-grant')return seedLegacyGrant();
+  if(phase==='seed-v5')return seedV5();
+  if(phase==='migrated-v5'||phase==='migrated-v5-restart')return migratedV5Proof();
   if(phase==='controls'||phase==='controls-restart')return controlsProof(phase);
   if(phase==='queued-fixture'||phase==='queued-restart')return queuedProof(phase);
   if(phase==='catalog-archive'||phase==='catalog-restart')return catalogProof(phase);
   const legacy=state=>state.inactive.find(r=>r.id==='mem_fixture_v1');
   if(phase==='restart'){
-   const state=await rpc('state');assert.equal(legacy(state).text,'既有合成数据');
+   const state=await rpc('state');assert.equal(legacy(state).text,'既有合成数据');assert.equal(state.schemaVersion,6);assert.equal(legacy(state).scope,'personal');assert.equal(legacy(state).originScope,'workspace:legacy');
    assert.equal(state.records.length,1);assert.equal(state.records[0].revision,2);
    const legacyGrant=JSON.parse(readFileSync(join(home,'legacy-grant-proof.json'),'utf8'));
    assert.ok(state.grants.some(g=>g.sourceId===legacyGrant.id&&g.scope==='personal'));
@@ -102,7 +104,7 @@ export function apply(ctx){
   }
   await rpc('action',{type:'revoke-history',scope:'personal',sourceId:o});assert.equal((await search()).results.length,0);
   await ask(xb,x,'我喜欢无糖茶');assert.equal((await rpc('state')).records.length,2);assert.equal(manual,0);assert.equal(requests.length,4);
-  const payload={type:'organize',scope:'personal',manual:true,requestId:randomUUID(),provider:'vox-proof',model:'mock'};
+  const payload={type:'organize',scope:'personal',scopeContract:6,manual:true,requestId:randomUUID(),provider:'vox-proof',model:'mock'};
   assert.equal((await rpc('action',payload)).changed,2);state=await rpc('state');assert.equal(state.records.length,1);assert.equal(state.inactive.length,2);assert.equal(legacy(state).text,'既有合成数据');writeFileSync(join(home,'request-proof.json'),JSON.stringify(payload));assert.equal(manual,1);
   assert.equal(JSON.stringify((await ctx.sessionQuery.readSession(o)).events),nativeBefore);
   return {passed:true,nativeSessions:3,nativeAgentCalls:requests.length,nativeTitleCalls:hostTitles,automaticMemoryCalls:0,manualModelCalls:manual,historyResults:matched.length,lexical,nativeSourceUnchanged:true,provider:'local deterministic mock',memoryProtocol:state.schemaVersion};
@@ -157,7 +159,7 @@ export function apply(ctx){
    assert.equal(hit.results.length,1);assert.equal(hit.results[0].sessionId,b.id);
    await rpc('action',{type:'revoke-history',scope:'personal',sourceId:b.id});
    writeFileSync(proofFile,JSON.stringify({switched:previous,bounced:b.id,controllerCreated:ui.id}));
-   return {passed:true,phase,header:'standard',effective:'vox-companion',firstAutoWrite:true,controllerCreatedAutoWrite:true,reopenDifferentAgent:true,restoredBothTools:true,secondAutoWrite:true,blankSwitchBackIsolated:true,switchedPrivateSourceCrossScopeDenied:true,switchedReceiverRecall:true,ordinarySourceAuthorized:true,automaticExtraCalls:manual};
+   return {passed:true,phase,header:'standard',effective:'vox-companion',firstAutoWrite:true,controllerCreatedAutoWrite:true,reopenDifferentAgent:true,restoredBothTools:true,secondAutoWrite:true,blankSwitchBackIsolated:true,obsoleteScopePayloadDenied:true,switchedReceiverRecall:true,ordinarySourceAuthorized:true,automaticExtraCalls:manual};
   }
   const ids=JSON.parse(readFileSync(proofFile,'utf8')),a=await reopen(ids.switched),b=await reopen(ids.bounced),ui=await reopen(ids.controllerCreated);
   assert.equal(ui.session.header.agentPreset,'standard');assert.equal(ctx.agentPresets.composedPreset(ui.ctx),'vox-companion');assert.ok(privateTools(ui));
@@ -176,20 +178,21 @@ export function apply(ctx){
   const catalog=(purpose,scope,query='')=>rpc('session-catalog',{purpose,scope,query});
   const action=(type,scope,extra={})=>rpc('action',{type,scope,...extra});
   const search=(id,query)=>{const a=ctx.agents.get(id);assert.ok(a);const tool=a.ctx.tools.get('vox_history_search',a);assert.ok(tool);return tool.execute({query},{agent:a,signal:new AbortController().signal})};
-  const token='合成归档历史标识';
+  // Never put the answer itself into a second (now authorized) assistant source.
+  const token=phase==='catalog-restart'?JSON.parse(readFileSync(proofFile,'utf8')).token:'ARCHIVE'+randomUUID().replaceAll('-','');
   if(phase==='catalog-restart'){
    const data=JSON.parse(readFileSync(proofFile,'utf8')),state=await rpc('state');
    assert.ok(state.bindings.some(b=>b.sessionId===data.xDefault&&b.scope==='personal'&&b.source==='preset'));
    assert.ok(state.bindingAvailability.some(b=>b.sessionId===data.xDefault&&b.archived));
-   assert.ok(state.bindings.some(b=>b.sessionId===data.xManual&&b.scope===data.scopeA&&b.source==='user'));
-   assert.ok(state.grants.some(g=>g.scope===data.scopeA&&g.sourceId===data.ordinary));
-   const row=(await catalog('history',data.scopeA,'合成归档普通标题')).items.find(r=>r.id===data.ordinary);
+   assert.ok(state.bindings.some(b=>b.sessionId===data.xManual&&b.scope==='personal'&&b.source==='preset'));
+   assert.ok(state.grants.some(g=>g.scope==='personal'&&g.sourceId===data.ordinary));
+   const row=(await catalog('history','personal','合成归档普通标题')).items.find(r=>r.id===data.ordinary);
    assert.ok(row,'persisted archived catalog entry');assert.equal(row.archived,true);assert.equal(row.workspaceId,data.workspaceA);
    const a=await ctx.sessionController.resolveAgent(data.xManual);assert.ok(a.agent);
    await ask(xb,data.xManual,'帮我回顾历史中的合成归档历史标识');
    assert.equal((await search(data.xManual,token)).results[0].sessionId,data.ordinary);
    const current=(await rpc('state')).records;assert.ok(current.some(r=>r.scope==='personal'&&r.text==='清空后新合成样本'));
-   assert.ok(current.some(r=>r.scope===data.scopeA&&r.text==='合成工作区事实'));
+   assert.ok(!current.some(r=>r.text==='合成工作区事实'||r.text==='合成乙工作区事实'),'a wiped memory was resurrected after restart');
    return {passed:true,phase,archivedColdHistorySurvived:true,oldBindingSurvived:true,grantsSurvived:true,newMemorySurvived:true,manualModelCalls:manual};
   }
   const dirA=join(home,'catalog-workspace-a'),dirB=join(home,'catalog-workspace-b');
@@ -208,36 +211,38 @@ export function apply(ctx){
   await ctx.sessionController.rename({sessionId:ordinary,title:'合成归档普通标题'});
   const other=await native(wb,'standard','合成乙普通标题');
   const xDefault=await native(wa,'vox-companion','合成默认小紫'),xManual=await native(wa,'vox-companion','合成手动小紫'),xOther=await native(wb,'vox-companion','合成乙小紫');
-  await action('bind-session',scopeA,{sessionId:xManual});await action('bind-session',scopeB,{sessionId:xOther});
+  for(const [sessionId,staleScope] of [[xManual,scopeA],[xOther,scopeB]]){
+    assert.equal((await rpcResult('action',{type:'bind-session',scope:staleScope,sessionId})).ok,false,'old workspace selector must not create a new memory partition');
+   }
   const initial=await rpc('state');
-  assert.equal(initial.workspaces.find(w=>w.scope===scopeA).title,'合成甲工作区');
+  assert.deepEqual(initial.scopes,['personal']);assert.ok(ctx.workspaceRegistry.list().find(w=>w.id===wa.id).sessionIds.includes(xManual));
   assert.ok(initial.bindings.some(b=>b.sessionId===xDefault&&b.source==='preset'&&b.scope==='personal'));
-  assert.ok(initial.bindings.some(b=>b.sessionId===xManual&&b.source==='user'&&b.scope===scopeA));
-  const picker=(await catalog('history',scopeA,'合成归档普通标题')).items.find(r=>r.id===ordinary);
+  assert.ok(initial.bindings.some(b=>b.sessionId===xManual&&b.source==='preset'&&b.scope==='personal'));
+  const picker=(await catalog('history','personal','合成归档普通标题')).items.find(r=>r.id===ordinary);
   assert.ok(picker?.selectable);assert.equal(picker.workspaceTitle,'合成甲工作区');
-  assert.equal((await catalog('history',scopeA,'合成默认小紫')).items.find(r=>r.id===xDefault).selectable,false);
-  assert.equal((await catalog('history',scopeA,'合成乙普通标题')).items.find(r=>r.id===other).selectable,false);
+  assert.equal((await catalog('history','personal','合成默认小紫')).items.find(r=>r.id===xDefault).selectable,false);
+  assert.equal((await catalog('history','personal','合成乙普通标题')).items.find(r=>r.id===other).selectable,true);
   assert.ok((await catalog('binding','personal','合成默认小紫')).items.find(r=>r.id===xDefault).selectable);
   assert.ok(!(await rpc('state')).grants.some(g=>g.sourceId===ordinary));
   const denied=async(scope,sourceId,phrase)=>{
    const r=await rpcResult('action',{type:'grant-history',scope,sourceId});
    assert.equal(r.ok,false);assert.ok(r.error.message.includes(phrase),JSON.stringify(r.error));
   };
-  await denied(scopeA,xDefault,'');await denied(scopeA,other,'当前工作区');
-  await denied(scopeA,'https://wrong.invalid','格式');await denied(scopeA,randomUUID(),'没有找到');
+  await denied(scopeA,ordinary,'');await denied(scopeB,other,'');
+  await denied('personal','https://wrong.invalid','格式');await denied('personal',randomUUID(),'没有找到');
   await ask(std,ordinary,'记住：'+token);await ask(std,other,'合成乙普通历史');
   const {sessionId:child}=await ctx.sessionController.fork({sessionId:ordinary,origin:'side'});
-  await denied(scopeA,child,'子会话');
+  await denied('personal',child,'子会话');
   await ask(xb,xDefault,'我喜欢喝什么');
   assert.ok(!(await rpc('state')).records.some(r=>r.source.sessionId===xDefault&&r.text==='我喜欢喝什么'));
   await ask(xb,xDefault,'记住：合成个人旧样本');
   await ask(xb,xManual,'记住：合成工作区事实');
   await ask(xb,xOther,'记住：合成乙工作区事实');
   const wrongBind=await rpcResult('action',{type:'bind-session',scope:scopeA,sessionId:xDefault});
-  assert.equal(wrongBind.error.code,'NEW_SESSION_REQUIRED');
+  assert.equal(wrongBind.ok,false);
   await ask(xb,xManual,'帮我回顾历史中的合成归档历史标识');
   assert.equal((await search(xManual,token)).results.length,0);
-  await action('grant-history',scopeA,{sourceId:ordinary});
+  await action('grant-history','personal',{sourceId:ordinary});
   assert.equal((await search(xManual,token)).results[0].sessionId,ordinary);
   const nativeBefore=JSON.stringify((await ctx.sessionQuery.readSession(ordinary)).events);
   await ctx.workspaceRegistry.archiveSession(ordinary);
@@ -245,19 +250,22 @@ export function apply(ctx){
   assert.equal(ctx.agents.get(ordinary),undefined);assert.ok(wa.sessionIds.includes(ordinary));assert.ok(ctx.workspaceRegistry.archivedSessionIds.includes(ordinary));
   const observation=await ctx.sessionQuery.observeSession(ordinary,{projectionMode:'all'});
   try{assert.equal(observation.source,'prepared')}finally{observation[Symbol.dispose]()}
-  const archived=(await catalog('history',scopeA,'合成归档普通标题')).items.find(r=>r.id===ordinary);
+  const archived=(await catalog('history','personal','合成归档普通标题')).items.find(r=>r.id===ordinary);
   assert.ok(archived?.selectable);assert.equal(archived.archived,true);assert.equal(archived.workspaceId,wa.id);
   assert.equal((await search(xManual,token)).results[0].sessionId,ordinary);
   // A still archived source with missing original membership cannot read.
   await wa.detachSession(ordinary);assert.equal((await search(xManual,token)).results.length,0);
   await wa.attachSession(ordinary);assert.equal((await search(xManual,token)).results[0].sessionId,ordinary);
-  // Fresh explicit grant of a cold archived ordinary source in personal is
-  // permitted, but never implicitly copied from the workspace authorization.
-  await action('grant-history','personal',{sourceId:ordinary});
-  const before=await rpc('state'),otherRecords=before.records.filter(r=>r.scope!=='personal');
-  await action('wipe','personal',{confirmText:'DELETE'});
-  const after=await rpc('state');
-  assert.equal(after.records.filter(r=>r.scope==='personal').length,0);assert.deepEqual(after.records.filter(r=>r.scope!=='personal'),otherRecords);
+  // A granted archived source is available from a different native workspace;
+  // this does not change its original membership or source identity.
+  await ask(xb,xOther,'请查询之前的归档测试编号');assert.equal((await search(xOther,token)).results[0].sessionId,ordinary);
+  const before=await rpc('state');assert.ok(before.records.some(r=>r.text==='合成工作区事实'&&r.scope==='personal'));
+  for(const stale of [{scope:'personal'},{scope:scopeA,scopeContract:6}]){
+   assert.equal((await rpcResult('action',{type:'wipe',confirmText:'DELETE',...stale})).ok,false,'pre-unification wipe must not broaden');
+   assert.deepEqual((await rpc('state')).records,before.records);
+  }
+  await action('wipe','personal',{confirmText:'DELETE',scopeContract:6});
+  const after=await rpc('state');assert.equal(after.records.length,0);assert.deepEqual(after.scopes,['personal']);
   assert.deepEqual(after.bindings,before.bindings);assert.deepEqual(after.grants,before.grants);
   assert.equal(after.previews.personal,'');assert.ok(after.grants.some(g=>g.scope==='personal'&&g.sourceId===ordinary));
   await ask(xb,xDefault,'记住：清空后新合成样本');
@@ -270,8 +278,8 @@ export function apply(ctx){
   assert.ok(final.bindings.some(b=>b.sessionId===xDefault&&b.source==='preset'&&b.scope==='personal'));
   assert.ok(final.bindingAvailability.some(b=>b.sessionId===xDefault&&b.archived));
   assert.equal(JSON.stringify((await ctx.sessionQuery.readSession(ordinary)).events),nativeBefore);
-  writeFileSync(proofFile,JSON.stringify({ordinary,xDefault,xManual,xOther,scopeA,workspaceA:wa.id}));
-  return {passed:true,phase,nativeMetadataPicker:true,wrongIdAndRoleDenied:true,defaultAndManualBinding:true,openBlankOnly:true,archivedColdAuthorized:true,workspaceDriftDenied:true,wipePreservedBindingsAndGrants:true,otherScopeUnchanged:true,newDirectivesAfterWipe:true,bareQuestionIgnored:true,nativeSourceUnchanged:true,manualModelCalls:manual};
+  writeFileSync(proofFile,JSON.stringify({ordinary,xDefault,xManual,xOther,token,workspaceA:wa.id}));
+  return {passed:true,phase,nativeMetadataPicker:true,wrongIdAndRoleDenied:true,nativeDefaultBindingsPreserved:true,obsoleteWorkspaceBindingRejected:true,archivedColdAuthorized:true,workspaceDriftDenied:true,wipePreservedBindingsAndGrants:true,staleWipeDenied:true,crossWorkspaceAuthorized:true,newDirectivesAfterWipe:true,bareQuestionIgnored:true,nativeSourceUnchanged:true,manualModelCalls:manual};
  }
  async function seedLegacyGrant(){
   // Actual v3 table shape, no v4 flags: exact persisted grant must survive
@@ -292,6 +300,47 @@ export function apply(ctx){
   }finally{await domain.close()}
   writeFileSync(join(home,'legacy-grant-proof.json'),JSON.stringify({id}));
   return {passed:true,phase:'seed-v3-grant',exactLegacySchema:true,realNativeSource:true};
+ }
+ async function seedV5(){
+  // Real v5 artifacts only: v6 tables must not exist before the plugin is upgraded.
+  const {couplings,scopeupgrade,...v5tables}=memoryDomainSpec.tables;
+  const domain=await ctx.storageDomain.open({name:'vox_memory',version:5,compatibleVersions:[1,2,3,4],layout:'per-record',tables:v5tables});
+  const workdir=join(home,'legacy-five');mkdirSync(workdir,{recursive:true});
+  const ws=await ctx.workspaceRegistry.create(workdir,'旧版合成工作区'),scope='workspace:'+encodeURIComponent(ws.id);
+  const standard=new CompanionBridge(ctx,{presetId:'standard',timeoutMs:9000});
+  const positive=randomUUID(),negative=randomUUID(),positiveToken='legacy-allow-'+randomUUID(),negativeToken='legacy-deny-'+randomUUID();
+  try{
+   for(const [id,on,token] of [[positive,true,positiveToken],[negative,false,negativeToken]]){
+    await ctx.sessionController.create({workspaceId:ws.id,agentPreset:'standard',sessionId:id});
+    await standard.ask({sessionId:id,text:'旧版普通会话测试正文 '+token,waitForIdle:true});
+    const live=ctx.agents.get(id),now=Date.now();
+    await domain.table('bindings').put(id,{schemaVersion:1,sessionId:id,scope,source:'user',createdAt:now,updatedAt:now});
+    await domain.table('receivers').put(id,{enabled:true,scope,epoch:randomUUID(),fromSeq:0,everEnabled:true,changedAt:now});
+    await domain.table('grants').put(stableId('grant',JSON.stringify([scope,id])),{scope,sourceId:id,workspace:ws.id,cwd:live.session.header.cwd??null,grantedAt:now,enabled:on,mode:'manual',grantVersion:randomUUID()});
+   }
+   const id='fixture_v5_candidate',now=Date.now();await domain.table('candidates').put(id,{schemaVersion:1,id,scope,kind:'preference',text:'合成的待确认事项',targetId:null,state:'pending',source:{kind:'fixture',quote:'合成的待确认事项'},createdAt:now,updatedAt:now,decidedAt:null,memoryId:null});
+   await domain.table('listenerprefs').put('listeners',{name:'Old custom fixture name'});
+   writeFileSync(join(home,'v5-control-ids.json'),JSON.stringify({positive,negative,positiveToken,negativeToken,scope,workspaceId:ws.id}));
+  }finally{await domain.close()}
+  return {passed:true,phase:'seed-v5',oldAcceptedAndDeniedGrants:true,oldReceiverOnSourceOff:true};
+ }
+ async function migratedV5Proof(){
+  const ids=JSON.parse(readFileSync(join(home,'v5-control-ids.json'),'utf8'));
+  const state=await rpc('state');assert.deepEqual(state.scopes,['personal']);assert.equal(state.schemaVersion,6);
+  const c=state.candidates.find(c=>c.id==='fixture_v5_candidate');assert.equal(c.scope,'personal');assert.equal(c.originScope,ids.scope);assert.equal(c.state,'pending');
+  const xb=new CompanionBridge(ctx,{timeoutMs:10000});
+  const {sessionId:reader}=await xb.createConversation({unique:true,route:{provider:'vox-proof',model:'mock'}});
+  await xb.ask({sessionId:reader,text:'之前那条合成测试记录是什么？',waitForIdle:true});
+  const nativeReader=ctx.agents.get(reader),tool=nativeReader.ctx.tools.get('vox_history_search',nativeReader);
+  for(const [id,on,token] of [[ids.positive,true,ids.positiveToken],[ids.negative,false,ids.negativeToken]]){
+   const reopened=await ctx.sessionController.resolveAgent(id);assert.ok(reopened.agent);assert.equal(ctx.agentPresets.composedPreset(reopened.agent.ctx),'standard');
+   const ctrl=await rpc('session-controls',{sessionId:id});assert.equal(ctrl.workspaceId,ids.workspaceId);assert.equal(ctrl.receiver.enabled,on);assert.equal(ctrl.source.enabled,on);
+   assert.equal(!!reopened.agent.ctx.tools.get('vox_memory_search',reopened.agent),on);
+   const hits=(await tool.execute({sessionId:id,query:token},{agent:nativeReader,signal:new AbortController().signal})).results;
+   assert.equal(hits.some(h=>h.sessionId===id&&h.excerpt.includes(token)),on);if(!on)assert.equal(hits.length,0);
+  }
+  assert.equal((await rpc('list-listeners')).name,'小紫监听');
+  return {passed:true,phase:process.env.VOX_PROOF_PHASE,v5AcceptedPreserved:true,legacyInvalidPairClosed:true,nativeGroupsPreserved:true,candidateProvenance:true,manualModelCalls:manual};
  }
  async function controlsProof(phase){
   const route={provider:'vox-proof',model:'mock'},proofFile=join(home,'controls-proof.json');
@@ -321,11 +370,11 @@ export function apply(ctx){
   const sameDomain=(c,scope)=>{assert.equal(c.receiver.scope,scope);assert.ok(c.source.scopes.includes(scope),JSON.stringify(c))};
   if(phase==='controls-restart'){
    const saved=JSON.parse(readFileSync(proofFile,'utf8'));
-   const before=await listeners();assert.equal(before.name,'Synthetic listener rename');
+   const before=await listeners();assert.equal(before.name,'小紫监听');
    const c=await controls(saved.source);sourceStatus(c,true);receiverStatus(c,false);assert.equal(c.archived,true);
    const overlay=await reopen(saved.overlay);assert.equal(overlay.session.header.agentPreset,'standard');assert.equal(preset(saved.overlay),'standard');assert.deepEqual(tools(saved.overlay),[true,true]);
-   const restoredOff=await reopen(saved.xSource);sourceStatus(await controls(saved.xSource),false);receiverStatus(await controls(saved.xSource),true);
-   assert.equal(preset(saved.xSource),'vox-companion');assert.deepEqual(tools(saved.xSource),[true,true]);assert.ok(restoredOff);
+   const restoredOff=await reopen(saved.xSource);sourceStatus(await controls(saved.xSource),false);receiverStatus(await controls(saved.xSource),false);
+   assert.equal(preset(saved.xSource),'vox-companion');assert.deepEqual(tools(saved.xSource),[false,false]);assert.ok(restoredOff);
    const disabled=await reopen(saved.disabled);assert.equal(disabled.session.header.agentPreset,'standard');receiverStatus(await controls(saved.disabled),false);assert.deepEqual(tools(saved.disabled),[false,false]);
    const reader=await reopen(saved.reader);assert.ok(reader);
    await ask(xb,saved.reader,'Tell me about ZXLISTEN2.');
@@ -335,7 +384,7 @@ export function apply(ctx){
    assert.ok(!await found('未开启前的合成样本'));assert.ok(!await found('关闭后的合成样本'));assert.ok(!await found('在途关闭合成样本'));
    assert.ok(before.items.some(i=>i.id===saved.source&&i.archived));assert.ok(!before.items.some(i=>i.id===saved.xSource));
    assert.deepEqual(snapshot(),saved.membership);
-   return {passed:true,phase,overlayRestoredInStandard:true,ordinarySourceArchivedRetained:true,defaultSourceOffPersisted:true,receiverOffPersisted:true,renamePersisted:true,workspaceMembershipPreserved:true,newDirectiveLearned:true,manualModelCalls:manual};
+   return {passed:true,phase,overlayRestoredInStandard:true,ordinarySourceArchivedRetained:true,defaultSourceOffPersisted:true,receiverOffPersisted:true,fixedListName:true,workspaceMembershipPreserved:true,newDirectiveLearned:true,manualModelCalls:manual};
   }
   // Fresh independent workspaces + native standard/composed sessions.
   const dirA=join(home,'controls-a'),dirB=join(home,'controls-b');
@@ -359,19 +408,20 @@ export function apply(ctx){
   const foreignReader=await native(wb,'vox-companion','Controls other workspace');
   const customReceiver=await native(wa,'vox-ordinary-proof','Controls custom preset receiver');
   const switcher=await native(wa,'standard','Controls blank switcher');
-  await action('bind-session',{sessionId:workspaceReader,scope:scopeA});
-  await action('bind-session',{sessionId:foreignReader,scope:scopeB});
+  // Native groups remain group membership only. No memory binding UI is needed.
+  assert.equal((await controls(workspaceReader)).receiver.scope,'personal');
+  assert.equal((await controls(foreignReader)).receiver.scope,'personal');
   const beforeMembers=snapshot();
   await action('add',{scope:'personal',kind:'fact',text:'普通源隔离注入 ZXPRIVATESOURCE'});
   // Explicit receiver choices survive ordinary preset recomposition; turning
   // it off is sticky even if the same blank session becomes Xiaozi.
   await setReceiver(switcher,true);await ctx.agentPresets.select(ctx.agents.get(switcher),'vox-ordinary-proof');
-  receiverStatus(await controls(switcher),true);sourceStatus(await controls(switcher),false);assert.equal(preset(switcher),'vox-ordinary-proof');
+  receiverStatus(await controls(switcher),true);sourceStatus(await controls(switcher),true);assert.equal(preset(switcher),'vox-ordinary-proof');
   await setReceiver(switcher,false);await ctx.agentPresets.select(ctx.agents.get(switcher),'vox-companion');
   receiverStatus(await controls(switcher),false);sourceStatus(await controls(switcher),true);
   await setSource(switcher,false);await ctx.agentPresets.select(ctx.agents.get(switcher),'standard');receiverStatus(await controls(switcher),false);sourceStatus(await controls(switcher),false);
   await ctx.agentPresets.select(ctx.agents.get(switcher),'vox-companion');receiverStatus(await controls(switcher),false);sourceStatus(await controls(switcher),false);
-  const workspaceControl=await controls(workspaceReader);assert.deepEqual(workspaceControl.source.scopes,[scopeA]);assert.equal(workspaceControl.receiver.scope,scopeA);
+  const workspaceControl=await controls(workspaceReader);assert.deepEqual(workspaceControl.source.scopes,['personal']);assert.equal(workspaceControl.receiver.scope,'personal');
   let c=await controls(source);assert.equal(c.preset,'standard');assert.equal(c.workspaceId,wa.id);sourceStatus(c,false);receiverStatus(c,false);
   assert.deepEqual(tools(source),[false,false]);c=await controls(reader);sourceStatus(c,true);receiverStatus(c,true);sameDomain(c,'personal');
   const unknown=await rpcResult('session-controls',{sessionId:randomUUID()});assert.ok(!unknown.ok||unknown.value.exists===false);
@@ -406,26 +456,34 @@ export function apply(ctx){
   // Settings aliases and per-session controls use one grant, not copies.
   await action('revoke-history',{scope:'personal',sourceId:source});sourceStatus(await controls(source),false);await notMatched(reader,source,'ZXLISTEN1');
   await action('grant-history',{scope:'personal',sourceId:source});sourceStatus(await controls(source),true);await matches(reader,source,'ZXLISTEN1');
-  await ask(xb,workspaceReader,'What was ZXLISTEN1?');await notMatched(workspaceReader,source,'ZXLISTEN1');
-  await setSource(source,true,scopeA);assert.deepEqual(new Set((await controls(source)).source.scopes),new Set(['personal',scopeA]));await matches(workspaceReader,source,'ZXLISTEN1');
-  await setSource(source,false,'personal');await notMatched(reader,source,'ZXLISTEN1');await matches(workspaceReader,source,'ZXLISTEN1');
-  await setSource(source,true,'personal');await setSource(source,false,scopeA);await notMatched(workspaceReader,source,'ZXLISTEN1');await matches(reader,source,'ZXLISTEN1');
+  // One grant, two native workspaces. Revocation applies to both receivers.
+  await ask(xb,workspaceReader,'What was the test tag?');await matches(workspaceReader,source,'ZXLISTEN1');
+  await ask(xb,foreignReader,'What was the test tag?');await matches(foreignReader,source,'ZXLISTEN1');
+  await setSource(source,false);await notMatched(reader,source,'ZXLISTEN1');await notMatched(foreignReader,source,'ZXLISTEN1');
+  await setSource(source,true);await matches(reader,source,'ZXLISTEN1');await matches(foreignReader,source,'ZXLISTEN1');
   assert.deepEqual((await controls(source)).source.scopes,['personal']);
-  await ask(xb,foreignReader,'What was ZXLISTEN1?');await notMatched(foreignReader,source,'ZXLISTEN1');
+  // The other workspace's never-authorized ordinary session remains ungranted.
+  await ask(std,other,'测试用的灰杉铭牌编号 ACU-UNGRANTED-8035');
+  await notMatched(reader,other,'ACU-UNGRANTED-8035');
   const wrong=await rpcResult('action',{type:'set-source',sessionId:other,scope:scopeA,enabled:true});assert.equal(wrong.ok,false);
-  // Xiaozi native history: default source only in own scope, may be revoked
-  // without disabling the receiver or losing its memory binding.
+  // Native Xiaozi is both source and receiver until explicitly disabled.
+
   await ask(xb,xSource,'Fixture source ZXXIAOZI');
   const xControl=await controls(xSource);sourceStatus(xControl,true);receiverStatus(xControl,true);sameDomain(xControl,'personal');
-  await matches(reader,xSource,'ZXXIAOZI');await notMatched(workspaceReader,xSource,'ZXXIAOZI');
+  await matches(reader,xSource,'ZXXIAOZI');await matches(workspaceReader,xSource,'ZXXIAOZI');
   const readerAgent=ctx.agents.get(reader),registered=readerAgent.ctx.tools.get('vox_history_search',readerAgent);
   assert.ok(registered.parameters?.properties?.sessionId,'model-visible tool schema lacks exact sessionId');
   const allMatches=(await registered.execute({query:'ZXXIAOZI'},{agent:readerAgent,signal:new AbortController().signal})).results;
   assert.ok(allMatches.some(h=>h.sessionId===xSource));
   assert.equal((await rpcResult('action',{type:'set-source',sessionId:xSource,scope:scopeA,enabled:true})).ok,false);
-  await setSource(xSource,false);sourceStatus(await controls(xSource),false);receiverStatus(await controls(xSource),true);
+  for(const p of [{type:'set-source',sessionId:xSource,enabled:false},{type:'revoke-history',sourceId:xSource}]){
+   const denied=await rpcResult('action',{scope:'personal',...p});assert.equal(denied.ok,false,'assistant ON cannot lose source via either alias');
+   receiverStatus(await controls(xSource),true);sourceStatus(await controls(xSource),true);
+  }
+  await setReceiver(xSource,false);sourceStatus(await controls(xSource),true);await setSource(xSource,false);
+  sourceStatus(await controls(xSource),false);receiverStatus(await controls(xSource),false);
   await notMatched(reader,xSource,'ZXXIAOZI');
-  assert.deepEqual(tools(xSource),[true,true]);
+  assert.deepEqual(tools(xSource),[false,false]);
   // Real persisted v3 ordinary grant remains exact personal. Ungrouped
   // receiver (if source ungrouped) has the original compatible workspace.
   const old=JSON.parse(readFileSync(join(home,'legacy-grant-proof.json'),'utf8'));
@@ -433,29 +491,29 @@ export function apply(ctx){
   await ask(xb,legacyReader,'Tell me about ZXLEGACYS3.');
   const oldControl=await controls(old.id);sourceStatus(oldControl,true);
   assert.deepEqual(oldControl.source.scopes,['personal']);
-  await matches(legacyReader,old.id,'ZXLEGACYS3');await notMatched(workspaceReader,old.id,'ZXLEGACYS3');
+  await matches(legacyReader,old.id,'ZXLEGACYS3');await matches(workspaceReader,old.id,'ZXLEGACYS3');
   const archivedXiaozi=JSON.parse(readFileSync(join(home,'catalog-proof.json'),'utf8')).xDefault;
   const archivedXControl=await controls(archivedXiaozi);assert.equal(archivedXControl.archived,true);sourceStatus(archivedXControl,true);
   await matches(legacyReader,archivedXiaozi,'清空后新合成样本');
-  // Ordinary receiver overlay is independent of source: same native preset
+  // Assistant activation also grants the source, without changing native preset
   // and Agent instance; no historical retroactive write.
   await ask(std,overlay,'记住：未开启前的合成样本');assert.ok(!await found('未开启前的合成样本'));
   const sameAgent=ctx.agents.get(overlay);await setReceiver(overlay,true);
-  c=await controls(overlay);sourceStatus(c,false);receiverStatus(c,true);assert.equal(c.preset,'standard');
+  c=await controls(overlay);sourceStatus(c,true);receiverStatus(c,true);assert.equal(c.preset,'standard');
   assert.equal(ctx.agents.get(overlay),sameAgent);assert.equal(preset(overlay),'standard');assert.deepEqual(tools(overlay),[true,true]);
   await ask(std,overlay,'记住：标准叠加未来样本');assert.ok(await found('标准叠加未来样本'));assert.ok(!await found('未开启前的合成样本'));
   assert.ok(requests.at(-1).tools.includes('vox_memory_search'));
   await ask(std,overlay,'Tell me about ZXLISTEN2.');await matches(overlay,source,'ZXLISTEN2');
   const overlayAgent=ctx.agents.get(overlay),staleTool=overlayAgent.ctx.tools.get('vox_history_search',overlayAgent);
-  await setReceiver(overlay,false);assert.deepEqual(tools(overlay),[false,false]);receiverStatus(await controls(overlay),false);sourceStatus(await controls(overlay),false);
+  await setReceiver(overlay,false);assert.deepEqual(tools(overlay),[false,false]);receiverStatus(await controls(overlay),false);sourceStatus(await controls(overlay),true);
   await assert.rejects(()=>Promise.resolve().then(()=>staleTool.execute({sessionId:source,query:'ZXLISTEN2'},{agent:overlayAgent,signal:new AbortController().signal})));
-  assert.equal((await rpcResult('action',{type:'set-source',sessionId:overlay,scope:scopeA,enabled:true})).ok,false,'prior receiver content must stay in original scope');
+  assert.equal((await rpcResult('action',{type:'set-source',sessionId:overlay,scope:scopeA,enabled:true})).ok,false,'obsolete workspace payload must not mutate the unified source grant');
   await setSource(overlay,true);assert.equal((await controls(overlay)).source.scope,'personal');await setSource(overlay,false);
   await action('add',{scope:'personal',kind:'fact',text:'独立开关新注入验证 ZXFRESHCTX'});
   await ask(std,overlay,'记住：关闭后的合成样本');assert.ok(!await found('关闭后的合成样本'));assert.ok(!requests.at(-1).system.includes('ZXFRESHCTX'));
   await setReceiver(overlay,true);await ask(std,overlay,'New question for the restored overlay.');
   assert.ok(requests.at(-1).system.includes('ZXFRESHCTX'));assert.equal(preset(overlay),'standard');
-  // The default source remains on when its independent receiver is disabled.
+  // Turning the assistant off keeps the source independently available.
   await setReceiver(reader,false);receiverStatus(await controls(reader),false);sourceStatus(await controls(reader),true);assert.equal(preset(reader),'vox-companion');await setReceiver(reader,true);
   // Arbitrary ordinary native conversation preset survives the overlay.
   await setReceiver(customReceiver,true);assert.equal(preset(customReceiver),'vox-ordinary-proof');assert.deepEqual(tools(customReceiver),[true,true]);
@@ -479,10 +537,10 @@ export function apply(ctx){
   const cancelTurn=std.ask({sessionId:overlay,text:'记住：在途取消合成样本',waitForIdle:true}).catch(e=>e);
   try{await Promise.race([cancelEntered,sleep(5000).then(()=>{throw Error('cancel fixture did not pause')})]);const nativeCancel=std.cancel(overlay);await sleep(80);cancelRelease();await nativeCancel;}finally{cancelRelease();await cancelTurn;await sleep(120)}
   assert.ok(!await found('在途取消合成样本'));assert.equal(preset(overlay),'standard');receiverStatus(await controls(overlay),true);
-  // List ordering and rename do not touch the native workspace registry.
-  const membershipBeforeRename=snapshot();await action('rename-listeners',{name:'Synthetic listener rename'});assert.deepEqual(snapshot(),membershipBeforeRename);
-  const listed=await listeners();assert.equal(listed.name,'Synthetic listener rename');assert.ok(listed.items.some(i=>i.id===source));
-  assert.ok(!listed.items.some(i=>i.id===xSource));assert.ok(!listed.items.some(i=>i.id===overlay));
+  // The fixed list is derived; even a stale rename action cannot touch native groups.
+  const membershipBeforeRename=snapshot();assert.equal((await rpcResult('action',{type:'rename-listeners',name:'Synthetic listener rename'})).ok,false);assert.deepEqual(snapshot(),membershipBeforeRename);
+  const listed=await listeners();assert.equal(listed.name,'小紫监听');assert.ok(listed.items.some(i=>i.id===source));
+  assert.ok(!listed.items.some(i=>i.id===xSource));assert.ok(listed.items.some(i=>i.id===overlay));
   const timestamps=listed.items.map(i=>Number.isFinite(i.updatedAt)?i.updatedAt:Date.parse(i.updatedAt));
   assert.ok(timestamps.every(Number.isFinite));for(let i=1;i<timestamps.length;i++)assert.ok(timestamps[i-1]>=timestamps[i]);
   // The extra ungrouped reader need not change any existing membership.
@@ -496,7 +554,7 @@ export function apply(ctx){
   assert.equal(JSON.stringify((await ctx.sessionQuery.readSession(source)).events),sourceEvents);
   writeFileSync(proofFile,JSON.stringify({source,overlay,disabled,xSource,reader,membership:snapshot()}));
   assert.equal(manual,0);
-  return {passed:true,phase,ownerOnly:true,defaultControlsIndependent:true,naturalWithoutTrigger:true,exactSession:true,strictConsentOptOut:true,sharedTruthAliases:true,scopeIsolation:true,xiaoziDefaultSource:true,legacyV3GrantExact:true,sourceOnlyNoLearning:true,standardOverlayPreservesNativeAgent:true,customPresetPreserved:true,offNoWritesOrNewInjection:true,inFlightOffRejectsQueuedLearning:true,virtualRecentSort:true,rename:true,archivedColdNativeLogUnchanged:true,workspaceDriftDenied:true,manualModelCalls:manual};
+  return {passed:true,phase,ownerOnly:true,threeLegalControlStates:true,naturalWithoutTrigger:true,exactSession:true,strictConsentOptOut:true,sharedTruthAliases:true,crossWorkspaceSingleGrant:true,ungrantedSourceDenied:true,xiaoziDefaultSource:true,legacyV3GrantExact:true,sourceOnlyNoLearning:true,standardOverlayPreservesNativeAgent:true,customPresetPreserved:true,offNoWritesOrNewInjection:true,inFlightOffRejectsQueuedLearning:true,virtualRecentSort:true,fixedListName:true,archivedColdNativeLogUnchanged:true,workspaceDriftDenied:true,manualModelCalls:manual};
  }
  async function queuedProof(phase){
   const proofFile=join(home,'queued-proof.json'),quote='记住：合成待恢复记录',unseen='记住：合成未排队记录';

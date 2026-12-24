@@ -11,8 +11,8 @@ const tick=()=>new Promise(ok=>setImmediate(ok));
 const personal='personal',workspace='workspace:fixture';
 const defaultState={records:[
  {id:'M1',scope:personal,text:'原文',revision:2,kind:'fact',state:'active',createdAt:1,updatedAt:2,validFrom:1,validTo:null,source:{sessionId:'S1',seq:9,quote:'原始声明'}},
- {id:'M-W',scope:workspace,text:'工作区原文',revision:1,kind:'fact',state:'active',createdAt:1,updatedAt:2,validFrom:1,validTo:null,source:{kind:'user'}},
-],inactive:[],bindings:[],scopes:[personal,workspace],previews:{personal:'可见', [workspace]:'工作区可见'},candidates:[],grants:[],model:{provider:'mock-provider',model:'local-test'}};
+ {id:'M-W',scope:personal,legacyScope:workspace,text:'工作区原文',revision:1,kind:'fact',state:'active',createdAt:1,updatedAt:2,validFrom:1,validTo:null,source:{kind:'user'}},
+],inactive:[],bindings:[],scopes:[personal],previews:{personal:'可见'},candidates:[],grants:[],model:{provider:'mock-provider',model:'local-test'}};
 
 const row=(requestId,phase,extra={})=>({requestId,scope:personal,phase,diagnostic:'合成状态 '+requestId,startedAt:1,updatedAt:2,finishedAt:3,changed:null,unresolved:[],...extra});
 const failed=row('old-failure-0001','failed',{code:'INVALID_PLAN',failedPhase:'validating',startedAt:30,diagnostic:'旧整理失败专用诊断'});
@@ -45,7 +45,7 @@ function mount(host){
   useRef(initial){const i=cursor++;if(!(i in hooks))hooks[i]={current:initial};return hooks[i]},
   useEffect(fn,deps){const i=cursor++,old=hooks[i];if(!old||deps.some((x,j)=>x!==old.deps[j])){const current={deps,cleanup:old?.cleanup};hooks[i]=current;effects.push(()=>{current.cleanup?.();current.cleanup=fn()})}}};
  vm.runInNewContext(source,{window:{__ModuleLoader__:{load(o){entry=o.factory(()=>react)}}},AbortController,crypto,
-   setTimeout(fn){const id=++timerId;timers.set(id,fn);return id},clearTimeout(id){timers.delete(id)}});
+   setTimeout(fn,delay){const id=++timerId;timers.set(id,{fn,delay});return id},clearTimeout(id){timers.delete(id)}});
  entry.apply({slots:{inject:(_n,cb)=>cb(),register:(_s,fn)=>{section=fn}},connection:{rpc:{call:(...args)=>host.rpc(...args)}}});
  const panel=section();
  function render(){cursor=0;dirty=false;tree=panel.type(panel.props);effects.splice(0).forEach(e=>e());return tree}
@@ -53,7 +53,7 @@ function mount(host){
    for(let i=0;i<30;i++){if(dirty)render();await tick();if(!dirty)return tree}
    throw Error('settings hooks did not settle');
  }
- return{render,flush,get tree(){return tree},async poll(){const fns=[...timers.values()];timers.clear();fns.forEach(fn=>fn());await flush()},
+ return{render,flush,get tree(){return tree},async poll(delay){const due=[...timers.entries()].filter(([,v])=>delay===undefined||v.delay===delay);for(const [id,{fn}] of due){timers.delete(id);fn()}await flush()},
   unmount(){mounted=false;for(const hook of hooks)hook?.cleanup?.();timers.clear()}};
 }
 
@@ -75,10 +75,6 @@ const assertHistorical=(tree,...texts)=>{
  for(const text of texts){assert.ok(textOf(details).includes(text));assert.ok(!visibleText(tree).includes(text));}
  assert.equal(nodes(details).filter(n=>n.props.role==='alert'||n.props.role==='status').length,0,'history is not a live region');
  assert.equal(nodes(details).filter(n=>n.props.className==='vox-memory-alert').length,0,'history is not an instantaneous red error');
-};
-const choose=async(ui,scope)=>{
- const select=nodes(ui.tree).find(n=>n.props.id==='vox-memory-scope-select');
- assert.equal(select.props.disabled,false);select.props.onChange({target:{value:scope}});await ui.flush();
 };
 const request=async ui=>{button(ui.tree,'去重 / 去矛盾').props.onClick();await ui.flush();return button(ui.tree,'确认调用一次并整理').props.onClick};
 
@@ -109,7 +105,7 @@ test('explicit confirmation only: previous result stays historic while waiting, 
  const pending=confirm();await confirm();await ui.flush();
  const actions=host.calls.filter(c=>c.method==='action');assert.equal(actions.length,1);
  const p=actions[0].payload;
- assert.equal(actions[0].channel,'/vox-memory');assert.equal(p.manual,true);assert.equal(p.scope,personal);assert.equal(p.provider,'mock-provider');
+ assert.equal(actions[0].channel,'/vox-memory');assert.equal(p.manual,true);assert.equal(p.scopeContract,6);assert.equal(p.scope,personal);assert.equal(p.provider,'mock-provider');
  assert.match(visibleText(ui.tree),/等待宿主记录准备阶段/);
  assertHistorical(ui.tree,failed.diagnostic);assert.equal(currentAlerts(ui.tree).length,0);
  host.ledger.set(p.requestId,row(p.requestId,'calling',{startedAt:40,updatedAt:41,diagnostic:'真实调用阶段'}));
@@ -173,22 +169,15 @@ test('reopening while an actual host request is active follows its exact ID even
  assert.equal(host.calls.filter(c=>c.method==='action').length,0);ui.unmount();
 });
 
-test('scope switches clear current and ignore a delayed old-scope response; histories remain scoped',async()=>{
- const gate=defer();let hold=false;
- const personalOld=row('personal-history-1','failed',{diagnostic:'个人历史失败'});
- const workspaceOld=row('workspace-old-1','failed',{scope:workspace,diagnostic:'工作区历史失败'});
- const host=mockHost({entries:[personalOld,workspaceOld],async status(p,_signal,view){
-   if(hold&&p.scope===personal){const captured=view(p);await gate.promise;return captured}
-   return view(p);
- },async action(p,{ledger}){
-   const done=row(p.requestId,'succeeded',{scope:p.scope,startedAt:40,changed:1,diagnostic:'个人本次成功'});ledger.set(p.requestId,done);return{ok:true,value:{run:done}};
- }});
- const ui=mount(host);await ui.flush();const confirm=await request(ui);await confirm();await ui.flush();assert.match(visibleText(ui.tree),/个人本次成功/);
- hold=true;button(ui.tree,'刷新整理状态').props.onClick();await ui.flush();await choose(ui,workspace);
- assertHistorical(ui.tree,workspaceOld.diagnostic);assert.ok(!textOf(card(ui.tree)).includes(personalOld.diagnostic));assert.ok(!textOf(card(ui.tree)).includes('个人本次成功'));
- hold=false;gate.resolve();await ui.flush();
- assertHistorical(ui.tree,workspaceOld.diagnostic);assert.equal(currentAlerts(ui.tree).length,0);
- await choose(ui,personal);assertHistorical(ui.tree,personalOld.diagnostic,'个人本次成功');assert.ok(!textOf(card(ui.tree)).includes(workspaceOld.diagnostic));ui.unmount();
+test('migrated memory and organization history share one library without a scope selector',async()=>{
+ const migrated=row('workspace-history-1','failed',{legacyScope:workspace,diagnostic:'工作区历史失败'});
+ const host=mockHost({entries:[failed,migrated]});
+ const ui=mount(host);try{
+  await ui.flush();assert.equal(nodes(ui.tree).find(n=>n.props.id==='vox-memory-scope-select'),undefined);
+  assertHistorical(ui.tree,failed.diagnostic,migrated.diagnostic);
+  assert.match(textOf(nodes(ui.tree).find(n=>n.props.id==='vox-memory-records-drawer')),/工作区原文/);
+  assert.ok(host.calls.filter(c=>c.method==='organization-status').every(c=>c.payload.scope===personal));
+ }finally{ui.unmount()}
 });
 
 test('previous checkpoint and uncertain commit remain visibly labeled as requiring verification, even outside recent history',async()=>{
@@ -224,9 +213,9 @@ test('connection loss with no durable current run is not replaced by old failure
 });
 const sectionOf=(tree,title)=>nodes(tree).find(n=>n.type==='section'&&n.children[0]?.type==='h2'&&textOf(n.children[0])===title);
 const inputOf=(tree,id)=>nodes(tree).find(n=>n.props.id===id);
-const nativeId='ordinary-fixture-full-id-12345',blankId='xiaozi-blank-full-id-12345';
+const nativeId='ordinary-fixture-full-id-12345';
 const candidate=(id,role,title,extra={})=>({id,role,title,workspaceId:'fixture',workspaceTitle:'合成工作区',archived:false,agentAvailable:true,running:false,blank:false,selectable:true,reason:'合成元数据候选',...extra});
-test('native picker explicitly loads metadata, selects without granting, scopes grants and separates default/manual bindings from memory sources',async()=>{
+test('manual history picker, readonly legacy bindings and explicit whole-library wipe',async()=>{
  const state=structuredClone(defaultState);
  state.workspaces=[{id:'fixture',scope:workspace,title:'合成工作区'}];
  state.records[0].source={...state.records[0].source,kind:'user',rule:'explicit-v1'};
@@ -234,29 +223,28 @@ test('native picker explicitly loads metadata, selects without granting, scopes 
  state.bindings=[
   {sessionId:'xiaozi-default-id',scope:personal,source:'preset',createdAt:1,updatedAt:2},
   {sessionId:'xiaozi-manual-id',scope:personal,source:'user',createdAt:1,updatedAt:2},
-  {sessionId:'xiaozi-other-scope',scope:workspace,source:'user',createdAt:1,updatedAt:2},
+  {sessionId:'xiaozi-previous-workspace',scope:personal,legacyScope:workspace,source:'user',createdAt:1,updatedAt:2},
  ];
  state.bindingAvailability=[{sessionId:'xiaozi-default-id',archived:true,mode:'not-open',scopeMatches:true},{sessionId:'xiaozi-manual-id',archived:false,mode:'live-xiaozi',scopeMatches:true}];
- state.grants=[{scope:workspace,sourceId:'outside-personal-grant',workspace:'fixture',grantedAt:1}];
+ state.grants=[{scope:personal,sourceId:'migrated-workspace-grant',workspace:'fixture',grantedAt:1}];
  state.wipeCounts={personal:{candidates:3,writes:4,queued:1},[workspace]:{candidates:0,writes:0,queued:0}};
  const host=mockHost({state,async catalog(p){
-   const items=p.purpose==='history'?[candidate(nativeId,'ordinary','普通归档标题',{archived:true}),candidate('small-private-id','xiaozi','不合资格小紫',{selectable:false,reason:'这是小紫会话，不是普通来源'})]:[candidate(blankId,'xiaozi','空白小紫',{blank:true})];
+   assert.equal(p.purpose,'history');const items=[candidate(nativeId,'ordinary','普通归档标题',{archived:true}),candidate('small-private-id','xiaozi','不合资格小紫',{selectable:false,reason:'这是小紫会话，不是普通来源'})];
    return{ok:true,value:{scope:p.scope,purpose:p.purpose,items,related:[],total:items.length}};
  },async action(p){
    if(p.type==='grant-history'){
      if(p.sourceId==='incorrect-id')return{ok:false,error:{message:'这是小紫会话，不是普通 DSH 历史来源。'}};
      state.grants.push({scope:p.scope,sourceId:p.sourceId,workspace:'fixture',grantedAt:12});return{ok:true,value:{message:'已授权该历史会话；未复制或学习其内容。'}};
    }
-   if(p.type==='bind-session'){state.bindings.push({scope:p.scope,sessionId:p.sessionId,source:'user',createdAt:1,updatedAt:2});return{ok:true,value:{message:'已更改小紫会话的作用域；没有复制任何记忆。'}}}
    if(p.type==='wipe'){state.records=state.records.filter(r=>r.scope!==p.scope);return{ok:true,value:{message:'已删除记忆；绑定与授权仍保留。'}}}
    throw Error('unexpected action');
  }});
  const ui=mount(host);await ui.flush();
- const his=()=>inputOf(ui.tree,'vox-memory-history-drawer'),bind=()=>sectionOf(ui.tree,'小紫会话作用域绑定');
+ const his=()=>inputOf(ui.tree,'vox-memory-history-drawer'),bind=()=>sectionOf(ui.tree,'已绑定的小紫会话');
  assert.ok(textOf(ui.tree).includes('自动学习（小紫用户陈述）'));
- assert.ok(textOf(bind()).includes('自动默认绑定（1）'));assert.ok(textOf(bind()).includes('手动绑定（1）'));
- assert.ok(textOf(bind()).includes('已归档，保留绑定'));assert.ok(!textOf(bind()).includes('xiaozi-other-scope'));
- assert.ok(!textOf(his()).includes('outside-personal-grant'));assert.equal(host.calls.filter(c=>c.method==='session-catalog').length,0);
+ assert.ok(textOf(bind()).includes('自动默认绑定（1）'));assert.ok(textOf(bind()).includes('手动绑定（2）'));
+ assert.ok(textOf(bind()).includes('已归档，保留绑定'));assert.ok(textOf(bind()).includes('xiaozi-previous-workspace'));
+ assert.ok(textOf(his()).includes('migrated-workspace-grant'));assert.equal(host.calls.filter(c=>c.method==='session-catalog').length,0);
  const wrong=inputOf(ui.tree,'vox-history-id');wrong.props.onChange({target:{value:'incorrect-id'}});await ui.flush();
  await button(his(),'授权该会话').props.onClick();await ui.flush();
  assert.ok(textOf(his()).includes('这是小紫会话，不是普通 DSH 历史来源。'));
@@ -272,26 +260,28 @@ test('native picker explicitly loads metadata, selects without granting, scopes 
  assert.equal(host.calls.filter(c=>c.method==='action').length,1,'select is not grant');
  await button(his(),'授权该会话').props.onClick();await ui.flush();
  assert.equal(host.calls.filter(c=>c.method==='action').at(-1).payload.sourceId,nativeId);
- assert.ok(textOf(his()).includes('当前作用域已保存的历史授权（1）'));
- await button(bind(),'查找小紫会话').props.onClick();await ui.flush();
- button(bind(),'选择此小紫会话').props.onClick();await ui.flush();
- assert.equal(inputOf(ui.tree,'vox-bind-id').props.value,blankId);
- const select=inputOf(ui.tree,'vox-bind-target');assert.ok(textOf(select).includes('工作区 · 合成工作区'));
- select.props.onChange({target:{value:workspace}});await ui.flush();
- await button(bind(),'绑定空白小紫会话').props.onClick();await ui.flush();
- assert.deepEqual(host.calls.filter(c=>c.method==='action').at(-1).payload,{type:'bind-session',sessionId:blankId,scope:workspace});
- const wipe=()=>nodes(ui.tree).find(n=>n.type==='details'&&textOf(n.children[0])==='永久删除当前作用域的记忆');
- assert.ok(textOf(wipe()).includes('个人（personal）'));assert.ok(textOf(wipe()).includes('保留 2 个小紫会话绑定、1 个历史授权'));
- assert.ok(textOf(wipe()).includes('3 条候选'));assert.ok(button(wipe(),'永久删除当前作用域的记忆').props.disabled);
+ assert.ok(textOf(his()).includes('已保存的历史授权（2）'));
+ assert.equal(inputOf(ui.tree,'vox-bind-target'),undefined);
+ assert.ok(textOf(ui.tree).includes('人工录入 / 纠正（设置）'));
+ const wipe=()=>nodes(ui.tree).find(n=>n.type==='details'&&textOf(n.children[0])==='永久删除全部小紫记忆');
+ assert.ok(textOf(wipe()).includes('包含合并前“个人”和各工作区'));assert.ok(textOf(wipe()).includes('保留 3 个小紫会话绑定、2 个历史授权'));
+ assert.ok(textOf(wipe()).includes('3 条候选'));assert.ok(button(wipe(),'永久删除全部小紫记忆').props.disabled);
  inputOf(ui.tree,'vox-memory-wipe-confirm').props.onChange({target:{value:'DELETE'}});await ui.flush();
- await button(wipe(),'永久删除当前作用域的记忆').props.onClick();await ui.flush();
- assert.deepEqual(host.calls.filter(c=>c.method==='action').at(-1).payload,{type:'wipe',scope:personal,confirmText:'DELETE'});
- assert.ok(textOf(bind()).includes('自动默认绑定（1）'));assert.ok(textOf(his()).includes('当前作用域已保存的历史授权（1）'));
- await choose(ui,workspace);
- assert.ok(textOf(his()).includes('outside-personal-grant'));assert.ok(!textOf(his()).includes(nativeId));
- assert.ok(textOf(bind()).includes('xiaozi-other-scope'));assert.ok(!textOf(bind()).includes('xiaozi-default-id'));
- assert.ok(textOf(ui.tree).includes('人工录入 / 纠正（设置）'));assert.ok(textOf(wipe()).includes('合成工作区（workspace:fixture）'));
+ await button(wipe(),'永久删除全部小紫记忆').props.onClick();await ui.flush();
+ assert.deepEqual(host.calls.filter(c=>c.method==='action').at(-1).payload,{type:'wipe',scope:personal,scopeContract:6,confirmText:'DELETE'});
+ assert.ok(textOf(bind()).includes('自动默认绑定（1）'));assert.ok(textOf(his()).includes('已保存的历史授权（2）'));
  assert.equal(inputOf(ui.tree,'vox-memory-wipe-confirm').props.value,'');ui.unmount();
+});
+
+test('owner can dismiss the safe migration note without changing switches or history grants',async()=>{
+ const state=structuredClone(defaultState);state.scopeMigration={disabledAssistantCount:1,reviewSessionIds:['legacy-fixture-id'],dismissed:false};
+ const host=mockHost({state,action:p=>{assert.deepEqual(p.type,'dismiss-scope-migration');state.scopeMigration.dismissed=true;return {ok:true,value:{}}}});
+ const first=mount(host);try{
+  await first.flush();const guide=()=>inputOf(first.tree,'vox-memory-switch-guide');
+  assert.ok(textOf(guide()).includes('这些旧会话的助手与历史授权不一致'));assert.ok(textOf(guide()).includes('legacy-fixture-id'));
+  assert.equal(host.calls.some(c=>c.method==='action'),false);await button(guide(),'知道了，不再提示').props.onClick();await first.flush();assert.ok(!textOf(guide()).includes('legacy-fixture-id'));
+ }finally{first.unmount()}
+ const after=mount(host);try{await after.flush();assert.ok(!textOf(after.tree).includes('legacy-fixture-id'));assert.equal(host.calls.filter(c=>c.method==='action').length,1)}finally{after.unmount()}
 });
 
 test('correction editor is a normal-height flow container, save and cancel target the exact revision',async()=>{
@@ -338,7 +328,11 @@ test('native chat configuration explicitly confirms exact additions/restoration,
   assert.equal(button(ui.tree,'恢复原配置').props.disabled,true);
   release.resolve();await pending;await ui.flush();
   assert.match(textOf(configCard(ui.tree)),/插件管理的新增项：vox_history_search/);
-  assert.match(textOf(configCard(ui.tree)),/需要重启宿主或新建原生 Agent/);
+  const restart=/需要重启宿主或新建原生 Agent/;
+  assert.match(textOf(configCard(ui.tree)),restart);
+  await ui.poll(4999);assert.match(textOf(configCard(ui.tree)),restart);
+  await ui.poll(5000);assert.doesNotMatch(textOf(configCard(ui.tree)),restart);
+  const reopened=mount(host);try{await reopened.flush();assert.doesNotMatch(textOf(configCard(reopened.tree)),restart);assert.match(textOf(configCard(reopened.tree)),/插件管理的新增项：vox_history_search/)}finally{reopened.unmount()}
   assert.equal(button(ui.tree,'开启原生对话检索支持').props.disabled,true);
   button(ui.tree,'恢复原配置').props.onClick();await ui.flush();
   assert.match(textOf(configCard(ui.tree)),/确认仅移除本插件管理的以下已允许工具：vox_history_search/);

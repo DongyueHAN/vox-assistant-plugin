@@ -8,7 +8,11 @@ importers:
 
   .: {}
 
-  packages/dsh-companion: {}
+  packages/dsh-companion:
+    dependencies:
+      zod:
+        specifier: 4.6.6
+        version: 4.6.6
 
   packages/dsh-memory:
     dependencies:

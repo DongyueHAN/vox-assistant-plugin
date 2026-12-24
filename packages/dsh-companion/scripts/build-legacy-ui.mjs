@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
+import {adaptCompletionInbox,adaptCompletionSummary} from './completion-renderer.mjs';
 import {addLocalMediaAdapter} from './local-renderer.mjs';
 import {upgradeVoiceConsent, upgradeTypedNotice} from './legacy-consent.mjs';
 import path from 'node:path';
@@ -34,7 +35,8 @@ for (const name of [
   '10-media-session.jsfrag',
   '20-widget-and-work-state.jsfrag',
 ]) {
-  const fragment=source(rendererRoot+'/renderer-src/'+name);
+  let fragment=source(rendererRoot+'/renderer-src/'+name).replaceAll('\r\n','\n');
+  if(name==='00-desktop-view.jsfrag')fragment=adaptCompletionInbox(fragment);
   bundle += (name==='20-widget-and-work-state.jsfrag'?upgradeVoiceConsent(fragment).replace('return {dispose,shell,connectReminders,','return {dispose,shell,refreshAvatar:()=>wear(skin),connectReminders,'):fragment) + '\n';
 }
 bundle += source(rendererRoot+'/plugin/voice/work-intent.mjs')
@@ -54,7 +56,7 @@ for (const name of ['40-workbench-and-chat-ui.jsfrag','50-dsh-request-transport.
       + "  if(win.top===win&&win.isSecureContext&&['http:','https:'].includes(location.protocol)&&['127.0.0.1','localhost','[::1]'].includes(location.hostname)){\n"
       + "    return path=>{if(path!=='/dsh-purple-live/v1/call')throw Error('Unexpected voice route');const url=new URL(path,location.origin);url.protocol=location.protocol==='https:'?'wss:':'ws:';return new win.WebSocket(url.href);};\n"
       + "  }");
-    fragment=addLocalMediaAdapter(fragment);
+    fragment=adaptCompletionSummary(addLocalMediaAdapter(fragment));
     fragment = fragment.replace("id: 'dsh-purple-companion-p1a'", "id: '@vox/dsh-companion'");
   }
   bundle += fragment + '\n';

@@ -77,7 +77,7 @@ export function apply(ctx){
  });
  async function run(){
   if(phase==='seed-v2'){
-   const {runs,maintenance,grants,receivers,listenerprefs,chattoolconfig,...rest}=memoryDomainSpec.tables;
+   const {runs,maintenance,grants,receivers,listenerprefs,chattoolconfig,couplings,scopeupgrade,...rest}=memoryDomainSpec.tables;
    // Actual v2 domain: no independent receiver/preferences tables and only
    // the original five fields on history grants (no v4 mode or enable flag).
    const oldGrant=grants.valueSchema.pick({scope:true,sourceId:true,workspace:true,cwd:true,grantedAt:true}).strict();
@@ -97,7 +97,7 @@ export function apply(ctx){
    assert.equal(recent.active,false);assert.equal(recent.activeRequestId,null);assert.equal(recent.runs.length,10);
    assert.ok(recent.runs.every(r=>r.scope===scope&&r.phase==='failed'));assert.deepEqual(recent.attention,[]);
    assert.deepEqual((await ok('organization-status',{scope,requestId:saved.legacy})).attention,[]);
-   const duplicate=await rpc('action',{type:'organize',manual:true,scope,provider,model,requestId:saved.success});assert.equal(duplicate.error.code,'ALREADY_REQUESTED');
+   const duplicate=await rpc('action',{type:'organize',manual:true,scope,scopeContract:6,provider,model,requestId:saved.success});assert.equal(duplicate.error.code,'ALREADY_REQUESTED');
    return {passed:true,phase,ledgerSurvived:true,recentHistoryNotActive:true,legacyStillUnknown:true,duplicateNoDispatch:calls===0,activeRecords:5};
   }
   // The same actual DeepSeek Messages adapter used by the account provider,
@@ -119,7 +119,9 @@ export function apply(ctx){
   assert.equal(ctx.agentDefaultModel.currentSelection().provider,provider);
   for(const text of ['合成项目编号是ALPHA-100','合成项目编号是ALPHA-100','合成项目编号是BETA-200','合成项目编号是BETA-200','合成项目编号是GAMMA-300','本次部署合成项目编号是GAMMA-300','我喜欢无糖茶','我偏好无糖茶'])
    await ok('action',{type:'add',scope,kind:'fact',text});
-  const payload=()=>({type:'organize',manual:true,scope,provider,model,requestId:randomUUID()});
+  const payload=()=>({type:'organize',manual:true,scope,scopeContract:6,provider,model,requestId:randomUUID()});
+  const staleClient=payload();delete staleClient.scopeContract;
+  const rejected=await rpc('action',staleClient);assert.equal(rejected.ok,false);assert.equal(calls,0,'a stale pre-merge client must not submit expanded memory to the model');
   release=gate();arrived=gate();const p=payload(),run=rpc('action',p);
   await Promise.race([arrived.wait,run.then(r=>{throw Error('Request settled before reaching the local protocol peer: '+JSON.stringify(r)+'; synthetic adapter diagnostic: '+String(serverError?.code??'')+' '+String(serverError?.message??'')+' cause '+String(serverError?.cause?.message??''))}),sleep(8000).then(()=>{throw Error('No local protocol request arrived')})]);const active=await waitStatus(p.requestId,['calling']);assert.equal(active.dispatch,'attempted');
   const live=await ok('organization-status',{scope});assert.equal(live.active,true);assert.equal(live.activeRequestId,p.requestId);

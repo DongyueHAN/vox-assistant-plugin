@@ -30,7 +30,7 @@ async function ready({texts=['重复事实','重复事实'],stream,prepareError,
   }};
  }});
  const organizer=createOrganizer({engine,runs:tables.runs,route,llm,timeoutMs}),handle=createMemoryAdmin({engine,organizer});
- const payload=()=>({type:'organize',manual:true,scope,requestId:randomUUID(),...route()});
+ const payload=()=>({type:'organize',scopeContract:6,manual:true,scope,requestId:randomUUID(),...route()});
  const run=(p=payload(),s=signal)=>handle('action',p,s,owner);
  const status=async(id)=>{const r=await handle('organization-status',{scope,requestId:id},signal,owner);assert.equal(r.ok,true);return r.value.runs[0]};
  return {tables,engine,records,calls,stages,configure,organizer,handle,payload,run,status,route,llm};

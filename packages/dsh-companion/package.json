@@ -82,5 +82,8 @@
     "node": ">=22",
     "dsh": "^0.3.0-rc.5"
   },
-  "license": "GPL-3.0-only"
+  "license": "GPL-3.0-only",
+  "dependencies": {
+    "zod": "4.6.6"
+  }
 }

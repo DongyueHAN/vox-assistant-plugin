@@ -32,11 +32,13 @@ export function readStartup(env=process.env, fallbackFile=defaultStartupFile) {
     if(!st.isFile()||st.size>16384)throw Error('invalid local startup file');
     config=JSON.parse(readFileSync(filename,'utf8').replace(/^\uFEFF/,''));
     if(!config||Array.isArray(config)||typeof config!=='object'||
-      Object.keys(config).some(k=>!['engineRoot','renderAssets','duplexHome','speechStream'].includes(k)))throw Error('invalid local startup keys');
+      Object.keys(config).some(k=>!['engineRoot','renderAssets','duplexHome','speechStream','completionCue'].includes(k)))throw Error('invalid local startup keys');
   }
   const speechStream=env.VOX_SPEECH_STREAM??config.speechStream??'live';
   if(!['live','committed'].includes(speechStream))throw Error('invalid speech stream policy');
-  return Object.freeze({speechStream,engineRoot:localPath(env.VOX_ENGINE_ROOT??config.engineRoot),
+  const completionCue=config.completionCue??'bell';
+  if(!['bell','wake-1','wake-2','wake-3'].includes(completionCue))throw Error('invalid completion cue');
+  return Object.freeze({speechStream,completionCue,engineRoot:localPath(env.VOX_ENGINE_ROOT??config.engineRoot),
     renderAssets:localPath(env.VOX_RENDER_ASSETS??config.renderAssets),
     duplexHome:localPath(env.VOX_DUPLEX_HOME??config.duplexHome)});
 }

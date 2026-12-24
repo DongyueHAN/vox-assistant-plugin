@@ -72,7 +72,7 @@ export function normalizedRun(record){
  if(record.ledgerVersion===1)return record;
  // The v2 started-only ledger cannot establish even whether a provider was
  // called. Preserve its identity as a terminal unknown/tombstone forever.
- return {...newRun(record.scope,record.startedAt),phase:'unknown',dispatch:'unknown',code:'LEGACY_UNKNOWN',diagnostic:diagnosis('LEGACY_UNKNOWN')};
+ return {...newRun(record.scope,record.startedAt),...(record.originScope?{originScope:record.originScope}:{}),phase:'unknown',dispatch:'unknown',code:'LEGACY_UNKNOWN',diagnostic:diagnosis('LEGACY_UNKNOWN')};
 }
 export function committedView(run){
  return {...run,phase:'committed',checkpointPending:true,diagnostic:diagnosis('CHECKPOINT_PENDING')};

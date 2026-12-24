@@ -22,18 +22,18 @@ async function setup() {
 test('the manager RPC is owner-only and exposes scopes, previews, records, and pending proposals', async () => {
   const {engine, handle} = await setup();
   await engine.remember({scope: PERSONAL_SCOPE, text: '我不吃香菜', source: source()});
-  await engine.remember({scope: workspaceScope('alpha'), text: '发布日是周五', source: source()});
+  await engine.remember({scope: PERSONAL_SCOPE, text: '发布日是周五', source: source()});
   await engine.proposeCandidate({
     scope: PERSONAL_SCOPE, text: '我喜欢无糖茶', source: source(), idempotencyKey: 'ui-pending',
   });
   const state = await handle('state', null, signal, owner);
   assert.equal(state.ok, true);
   assert.ok(state.value.scopes.includes(PERSONAL_SCOPE));
-  assert.ok(state.value.scopes.includes(workspaceScope('alpha')));
+  assert.deepEqual(state.value.scopes,[PERSONAL_SCOPE]);
   assert.equal(state.value.records.length, 2);
   assert.equal(state.value.candidates.length, 1);
   assert.match(state.value.previews[PERSONAL_SCOPE], /我不吃香菜/u);
-  assert.match(state.value.previews[workspaceScope('alpha')], /发布日是周五/u);
+  assert.match(state.value.previews[PERSONAL_SCOPE], /发布日是周五/u);
   const denied = await handle('state', null, signal, operator);
   assert.equal(denied.ok, false);
   assert.equal(denied.error.code, 'FORBIDDEN');
@@ -89,7 +89,7 @@ test('adding facts or explicit instructions is scoped, and wipe requires the lit
   const refused = await handle('action', {type: 'wipe', scope: PERSONAL_SCOPE, confirmText: 'delete'}, signal, owner);
   assert.equal(refused.ok, false);
   assert.equal(refused.error.code, 'CONFIRMATION_REQUIRED');
-  assert.equal((await handle('action', {type: 'wipe', scope: PERSONAL_SCOPE, confirmText: 'DELETE'}, signal, owner)).ok, true);
+  assert.equal((await handle('action', {type: 'wipe', scope: PERSONAL_SCOPE, scopeContract:6,confirmText: 'DELETE'}, signal, owner)).ok, true);
   state = await handle('state', null, signal, owner);
   assert.equal(state.value.records.length, 0);
   assert.equal(state.value.previews[PERSONAL_SCOPE], '');
@@ -127,14 +127,14 @@ test('Chat root configuration requires owner, explicit confirmation and current 
   const receipt={owned:['vox_memory_search']};
   await tables.chattoolconfig.put('current',receipt);
   await engine.remember({scope:PERSONAL_SCOPE,text:'合成待删除记录',source:source()});
-  assert.equal((await handle('action',{type:'wipe',scope:PERSONAL_SCOPE,confirmText:'DELETE'},signal,owner)).ok,true);
+  assert.equal((await handle('action',{type:'wipe',scope:PERSONAL_SCOPE,scopeContract:6,confirmText:'DELETE'},signal,owner)).ok,true);
   assert.deepEqual(tables.chattoolconfig.get('current'),receipt);
   assert.equal((await engine.list()).length,0);
 });
 
 test('owner-only session controls validate each independently and old grants share the same callback',async()=>{
   const {engine}=await setup(),calls=[];
-  const workspace=workspaceScope('A 组');
+  const workspace=PERSONAL_SCOPE;
   await engine.bindSession('bound-x',workspace,{source:'user'});
   const handle=createMemoryAdmin({
     engine,
@@ -166,11 +166,11 @@ test('owner-only session controls validate each independently and old grants sha
   assert.deepEqual(calls,[]);
   assert.equal((await handle('session-controls',{sessionId:'session-a'},signal,owner)).value.exists,true);
   assert.equal((await handle('list-listeners',null,signal,owner)).value.name,'合成监听');
-  for(const payload of actions)assert.equal((await handle('action',payload,signal,owner)).ok,true);
+  for(const payload of actions){const r=await handle('action',payload,signal,owner);if(payload.type==='rename-listeners')assert.equal(r.error.code,'NOT_SUPPORTED');else assert.equal(r.ok,true);}
   assert.deepEqual(calls,[
     ['controls','session-a',signal],['listeners',signal],
     ['source','session-a',workspace,true,signal],['receiver','session-a',false,undefined,signal],
-    ['rename','合成名称'],['source','session-a',workspace,true,signal],['source','session-a',workspace,false,signal],
+    ['source','session-a',workspace,true,signal],['source','session-a',workspace,false,signal],
   ]);
   // The new controls are explicit; choosing a scope need not create a memory
   // or bind a native Session, and enabling source never enables receiver.
@@ -179,7 +179,7 @@ test('owner-only session controls validate each independently and old grants sha
 });
 
 test('owner state merges metadata-derived defaults and legacy grants without resurrecting a revoked source',async()=>{
-  const {engine}=await setup(),workspace=workspaceScope('A'),newWorkspace=workspaceScope('B');
+  const {engine}=await setup(),workspace=PERSONAL_SCOPE,newWorkspace=PERSONAL_SCOPE;
   const old={scope:workspace,sourceId:'old',workspace:'A',cwd:'/fixture',grantedAt:1};
   const revoked={scope:'personal',sourceId:'revoked',workspace:null,cwd:'/fixture',grantedAt:2,mode:'manual',enabled:true,grantVersion:'old'};
   const tombstone={...revoked,enabled:false,grantVersion:'new'};
@@ -202,7 +202,7 @@ test('owner state merges metadata-derived defaults and legacy grants without res
   const state=await handle('state',null,signal,owner);
   assert.equal(state.ok,true);
   assert.equal(reads,1);
-  assert.equal(state.value.schemaVersion,5);
+  assert.equal(state.value.schemaVersion,6);
   assert.equal(state.value.grantsMetadataUnavailable,false);
   assert.deepEqual(state.value.grants,[old,stale,implicit]);
   assert.deepEqual(state.value.grantAvailability.map(g=>[g.sourceId,g.effective]),[['old',true],['stale',false],['xiaozi',true]]);

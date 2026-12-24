@@ -201,11 +201,13 @@ try{
  await click(setupButton('确认开启检索支持'),'confirm native chat tool configuration');
  await find(setupText('已配置')+'&&'+setupText('插件管理的新增项：vox_memory_search、vox_history_search'),'owner RPC verified both configured and owned',45000);
  assert.deepEqual(persistedTools(),toolNames,'temporary native patch actually includes both tools');
- await find(setupText('需要重启宿主或新建原生 Agent'),'actual restart warning displayed');
+ await find(setupText('需要重启宿主或新建原生 Agent'),'just-applied reminder');
+ await find('!('+setupText('需要重启宿主或新建原生 Agent')+')','success reminder expires, not durable config',8000);
  await click(setupButton('刷新检索配置'),'refresh configured native tools');
  await find(setupText('已配置')+'&&'+setupText('插件管理的新增项：vox_memory_search、vox_history_search'),'actual status survives refresh');
  await closeSettings();await reopenSettings();
  await find(setupText('已配置')+'&&'+setupText('插件管理的新增项：vox_memory_search、vox_history_search'),'actual durable setup status after reopen');
+ assert.equal(await evaluate(setupText('需要重启宿主或新建原生 Agent')),false);
  await click(setupButton('恢复原配置'),'review native restore');
  await find(setupText('确认仅移除本插件管理的以下已允许工具'),'explicit restore review');
  await click(setupButton('确认恢复原配置'),'confirm restore owned tool additions');
@@ -223,17 +225,27 @@ try{
  }
  await click(nativeRow,'open existing native workspace session');
  const groupFor=seat=>'document.querySelector('+JSON.stringify('[data-vox-memory-seat="'+seat+'"]')+')';
- const sourceFor=seat=>groupFor(seat)+'?.querySelector(\'[role="switch"][aria-label="小紫可检索此会话"]\')';
- const receiverFor=seat=>groupFor(seat)+'?.querySelector(\'[role="switch"][aria-label="在本会话使用小紫"]\')';
- async function switchState(expr,on,description){
-  await find(`(${expr})?.getAttribute('aria-checked')===${JSON.stringify(String(on))}&&!((${expr})?.disabled)`,description);
+ const sourceFor=seat=>groupFor(seat)+'?.querySelector(\'[role="switch"][aria-label="紫 · 检索"]\')';
+ const receiverFor=seat=>groupFor(seat)+'?.querySelector(\'[role="switch"][aria-label="紫 · 助手"]\')';
+ async function switchState(expr,on,description,locked=false){
+  await find(`(${expr})?.getAttribute('aria-checked')===${JSON.stringify(String(on))}&&((${expr})?.disabled)===${JSON.stringify(locked)}`,description);
  }
  const hs=sourceFor('header'),hr=receiverFor('header');
  await switchState(hs,false,'ordinary source default off in native header');await switchState(hr,false,'ordinary receiver default off in native header');
- const chosenSource=await evaluate(groupFor('header')+'?.querySelector(\'select[aria-label="小紫检索作用域"]\')?.value??"personal"');
- assert.equal(chosenSource,'personal','ordinary fixture begins with personal scope selected, not automatic grant');
- await click(hs,'header source on');await switchState(hs,true,'header source on saved');await switchState(hr,false,'source-only keeps receiver off');
- await click(hr,'header receiver on');await switchState(hr,true,'header receiver on saved');await switchState(hs,true,'receiver preserves source permission');
+ const layouts=[];
+ async function layout(seat,width){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});await sleep(250);
+  const observed=await evaluate(`(()=>{const group=(${groupFor(seat)}),buttons=Array.from(group?.querySelectorAll('[role="switch"]')??[]);
+   const rect=el=>{const r=el.getBoundingClientRect();return{x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height}};
+   return{width:innerWidth,seat:${JSON.stringify(seat)},count:buttons.length,selects:group?.querySelectorAll('select').length,nowrap:group?getComputedStyle(group).flexWrap:null,rects:buttons.map(rect)}})()`);
+  assert.equal(observed.count,2,'both switches mounted at '+width);assert.equal(observed.selects,0);
+  const [a,b]=observed.rects;assert.ok(a.width>0&&b.width>0&&Math.abs(a.y-b.y)<1&&a.right<=b.x,'stable single-line switch pair at '+width+' '+seat);
+  assert.ok(Math.abs(a.width-b.width)<1&&Math.abs(a.height-b.height)<1,'matching footprints');
+  assert.ok(a.x>=0&&b.right<=observed.width+1,'controls fit viewport at '+seat+' '+width+': '+JSON.stringify(observed.rects));
+  layouts.push({seat,width:observed.width,buttonWidth:Math.round(a.width),rowHeight:Math.round(a.height)});
+ }
+ await layout('header',1180);await layout('header',520);await layout('header',1180);
+ await click(hr,'assistant from both off');await switchState(hr,true,'assistant on saved');await switchState(hs,true,'assistant forces source on and locks source',true);
  // The virtual panel lives in the public native sidebar panel list, not a
  // patched workspace tree. Native panel More is permitted when unpinned.
  const panelButton=buttons('button',`e=>e.getAttribute('aria-label')==='小紫监听'`);
@@ -244,34 +256,33 @@ try{
  const list='document.querySelector(".vox-listener-page")';
  await find(list+'?.innerText.includes('+JSON.stringify(proof.sessionId)+')','listener panel contains authorized original session');
  await find(list+'?.innerText.includes("合成监听测试普通会话")','listener panel shows native title');
- await click(exact('.vox-listener-page button','修改分区名称'),'rename virtual listening panel');
- const renameInput='document.getElementById("vox-listener-name")';
- await click(renameInput,'rename input');await key('keyDown','a','KeyA',2,65);await key('keyUp','a','KeyA',2,65);await cdp('Input.insertText',{text:'合成监听分区'});
- await click(exact('.vox-listener-page button','保存名称'),'save virtual panel name');
- await find(list+'?.querySelector("h1")?.textContent==="合成监听分区"','durable virtual panel name shown');
- const panelDetails=list+'?.querySelector("details")';
- await click(panelDetails+'?.querySelector("summary")','collapse virtual section');await find(panelDetails+'?.open===false','virtual section collapsed');
- await click(panelDetails+'?.querySelector("summary")','expand virtual section');
+ await find(list+'?.querySelector("h1")?.textContent==="小紫监听"','fixed native panel name');
+ assert.equal(await evaluate(list+'?.querySelectorAll("details,input").length'),0,'no nested drawer or rename input');
+ assert.equal(await evaluate('Boolean('+exact('.vox-listener-page button','修改分区名称')+')'),false);
  const listeningRow=`Array.from(document.querySelectorAll('.vox-listener-row')).find(e=>e.innerText.includes(${JSON.stringify(proof.sessionId)}))`;
  await click(listeningRow+'?.querySelector("button")','open original native conversation from virtual panel');
- await switchState(hs,true,'native conversation reopened source');await switchState(hr,true,'native conversation reopened receiver');
+ await switchState(hs,true,'native conversation reopened source',true);await switchState(hr,true,'native conversation reopened receiver');
  await find(nativeRow+'?.getAttribute("aria-selected")==="true"','original workspace membership and native selection unchanged');
  await reopenSettings();
  const grantRow=`Array.from(document.querySelectorAll('#vox-memory-history-drawer .vox-memory-item')).find(e=>e.innerText.includes(${JSON.stringify(proof.sessionId)}))`;
  await find(grantRow,'same source grant displayed in settings');
- await click(`Array.from((${grantRow})?.querySelectorAll('button')??[]).find(e=>e.textContent.trim()==='撤销授权')`,'revoke history from settings');
+ const revoke=`Array.from((${grantRow})?.querySelectorAll('button')??[]).find(e=>e.textContent.trim()==='撤销授权')`;
+ await find('('+revoke+')?.disabled===true','settings cannot revoke a source while assistant is on');
+ await closeSettings();await click(hr,'turn off assistant');await switchState(hr,false,'assistant off saved');
+ await switchState(hs,true,'source stays on and can be switched off');
+ await reopenSettings();await click(revoke,'revoke now-unlocked source in settings');
  await find('!('+grantRow+')','revoked source leaves settings list');
- await closeSettings();await switchState(hs,false,'settings revoke reflected in header');await switchState(hr,true,'settings revoke leaves receiver independent');
- await click(hr,'header receiver off');await switchState(hr,false,'header receiver off saved');
+ await closeSettings();await switchState(hs,false,'settings revoke reflected in header');await switchState(hr,false,'assistant stays off');
  // Native New Session operation retains the selected Workspace; its blank
  // Session hero provides the other supported public extension seat.
  const newSession=buttons('button',`e=>/^(新建会话|新会话|New session|New chat)$/i.test(e.getAttribute('aria-label')??'')`);
  await click(newSession,'native New Session');
  const bs=sourceFor('hero'),br=receiverFor('hero');
  await switchState(bs,false,'blank native session hero source default off');await switchState(br,false,'blank native session hero receiver default off');
+ await layout('hero',1180);await layout('hero',520);await layout('hero',1180);
  await click(bs,'hero source on');await switchState(bs,true,'hero source saved');await switchState(br,false,'hero source-only preserves receiver off');
  await click(bs,'hero source off');await switchState(bs,false,'hero source revocation saved');
- console.log(JSON.stringify({passed:true,actualRC5WebSettings:true,realBrowser:'isolated headless Edge',twoRecords:true,wide,narrow,actualOwnerRpcRevisionHistory:true,historyAndRecordsDrawers:true,headerAndHeroControls:true,independentPermissions:true,sameSettingsGrant:true,virtualPanelRenameCollapseOpen:true,nativeWorkspaceMembershipPreserved:true,actualChatToolsOwnerSetupRestore:true,setupCancelNoProfileWrite:true,persistedToolNamesVerified:true,setupRefreshReopen:true,noLaunchPatch:true}));
+ console.log(JSON.stringify({passed:true,actualRC5WebSettings:true,realBrowser:'isolated headless Edge',twoRecords:true,wide,narrow,actualOwnerRpcRevisionHistory:true,historyAndRecordsDrawers:true,headerAndHeroControls:true,threeStateCoupling:true,sameSettingsGrant:true,fixedPanelNoNestedDrawer:true,switchLayouts:layouts,transientConfigReminder:true,nativeWorkspaceMembershipPreserved:true,actualChatToolsOwnerSetupRestore:true,setupCancelNoProfileWrite:true,persistedToolNamesVerified:true,setupRefreshReopen:true,noLaunchPatch:true}));
 }catch(error){
  primaryFailure=Error(scrub(error.stack??error)+'\nIsolated host log: '+scrub(hostLogs));
  console.error(primaryFailure.message);

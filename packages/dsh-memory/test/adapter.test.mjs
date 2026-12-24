@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {apply} from '../index.js';
+import {grantKey} from '../src/dsh/unified-scope.js';
 import {memoryTables} from './helpers.mjs';
 import {createMemoryEngine} from '../src/core/index.js';
 
@@ -40,6 +41,7 @@ function harness(config = {}, tables = memoryTables()) {
     },
     get(name) {
       if (name === 'invocation') return {peer:{principal:{kind:'owner'}}};
+      if (name === 'workspaceRegistry') return {list:()=>[],archivedSessionIds:[]};
       if (name === 'commands') return commandService;
       return undefined;
     },
@@ -59,7 +61,7 @@ function harness(config = {}, tables = memoryTables()) {
     const registrations = {prompts: [], tools: []};
     const session = {
       id,
-      header: {id,agentPreset: preset},
+      header: {id,agentPreset: preset},inheritedEventCount:0,
       events: [],
       snapshotEvents() {
         return this.events;
@@ -279,9 +281,9 @@ test('guest/automatic first step is rejected and workspace rebinding cannot reus
  let modelSteps=0;await h.emit('agent/pre-step',{agent,messages:[{source:{kind:'user',principal:{kind:'guest'}}}],turn:1,step:1},()=>{modelSteps++});
  await h.emit('agent/pre-step',{agent,messages:[{source:{kind:'runtime-context'}}],turn:2,step:1},()=>{modelSteps++});assert.equal(modelSteps,0);
  await h.emit('agent/pre-step',{agent,messages:[{source:{kind:'user'}}],turn:3,step:1},()=>{modelSteps++});assert.equal(modelSteps,1);
- assert.equal((await h.command(agent,'bind workspace:A')).kind,'success');
- h.startTurn(agent,'我的母语是中文',3);await h.endTurn(agent,3);assert.equal([...h.tables.records.entries()][0][1].scope,'workspace:A');
- assert.equal((await h.command(agent,'bind personal')).kind,'error');await h.dispose();
+ assert.equal((await h.command(agent,'bind workspace:A')).kind,'error');
+ h.startTurn(agent,'我的母语是中文',3);await h.endTurn(agent,3);assert.equal([...h.tables.records.entries()][0][1].scope,'personal');
+ assert.equal((await h.command(agent,'bind personal')).kind,'success');await h.dispose();
 });
 test('standard creation → selected Xiaozi: first turn writes, restored header stays standard but tools and writes return',async()=>{
  const h=harness();await h.start();
@@ -401,4 +403,40 @@ test('ordinary source-only grant never creates receiver binding/tools; native Xi
  assert.equal(h.tables.receivers.get(x.agent.id).enabled,false);
  h.startTurn(x.agent,'记住：原生关闭不学习');await h.endTurn(x.agent);
  assert.equal(h.tables.records.size,0);assert.ok(h.tables.bindings.get(x.agent.id));await h.dispose();
+});
+
+test('assistant-source coupling has exactly 3 legal states, serializes concurrent revoke, preserves native mode',async()=>{
+ const h=harness();const {agent,registrations}=h.addAgent('state-contract','standard');await h.start();
+ try{
+   const act=(type,enabled)=>h.rpc('action',{type,sessionId:agent.id,scope:'personal',enabled});
+   const key=grantKey('personal',agent.id);
+   assert.equal(registrations.tools.length,0);assert.equal(h.tables.grants.get(key),undefined);
+   const [on,no]=await Promise.all([act('set-receiver',true),act('set-source',false)]);
+   assert.equal(on.ok,true,JSON.stringify(on));assert.equal(no.error.code,'ASSISTANT_REQUIRES_SOURCE');
+   assert.equal(h.tables.receivers.get(agent.id).enabled,true);assert.equal(h.tables.grants.get(key).enabled,true);
+   assert.ok(tool(registrations,'vox_memory_search'));assert.equal(h.tables.couplings.size,0);
+   assert.equal((await act('set-receiver',false)).ok,true);assert.equal(registrations.tools.length,0);
+   assert.equal(h.tables.grants.get(key).enabled,true);assert.equal(h.tables.receivers.get(agent.id).enabled,false);
+   assert.equal((await act('set-source',false)).ok,true);assert.equal(h.tables.grants.get(key).enabled,false);
+   assert.equal((await act('set-receiver',true)).ok,true);assert.equal(h.tables.grants.get(key).enabled,true);
+   assert.equal(agent.session.header.agentPreset,'standard');
+ }finally{await h.dispose();}
+});
+test('coupling write failure restores original source and cold startup recovers journal by exact committed receiver epoch',async()=>{
+ const h=harness();const {agent}=h.addAgent('mid-enable','standard');await h.start();
+ const r=h.tables.receivers,put=r.put,key=grantKey('personal',agent.id),act=(type,enabled)=>h.rpc('action',{type,sessionId:agent.id,scope:'personal',enabled});
+ r.put=async()=>{throw Error('synthetic write failure')};
+ assert.equal((await act('set-receiver',true)).ok,false);
+ assert.equal(h.tables.grants.get(key),undefined);assert.equal(h.tables.couplings.size,0);
+ r.put=put;await act('set-receiver',true);const good=r.get(agent.id),gr=h.tables.grants.get(key);await h.dispose();
+ // First crash: source became ON but corresponding receiver epoch never committed.
+ await h.tables.couplings.put(agent.id,{epoch:'not-committed',beforeGrant:{...gr,enabled:false}});
+ const h2=harness({},h.tables),a2=h2.addAgent(agent.id,'standard');await h2.start();
+ assert.equal(h.tables.grants.get(key).enabled,false);assert.equal(a2.registrations.tools.length,0);await h2.dispose();
+ // Second crash: receiver committed, only removal of the journal was interrupted.
+ await h.tables.grants.put(key,gr);
+ await h.tables.couplings.put(agent.id,{epoch:good.epoch,beforeGrant:null});
+ const h3=harness({},h.tables),a3=h3.addAgent(agent.id,'standard');await h3.start();
+ assert.equal(h.tables.grants.get(key).enabled,true);assert.ok(tool(a3.registrations,'vox_memory_search'));
+ assert.equal(h.tables.couplings.size,0);await h3.dispose();
 });

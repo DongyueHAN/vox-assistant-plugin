@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {unifyDomain,migrationView,dismissMigration,grantKey} from './src/dsh/unified-scope.js';
 import {
   PERSONAL_SCOPE, MemoryError,
   createMemoryEngine,
@@ -66,7 +67,25 @@ export async function apply(root, rawConfig = {}) {
     injectionChars: Number.isFinite(config.injectionChars) ? config.injectionChars : DEFAULT_CONFIG.injectionChars,
   });
 
-  await engine.recover().catch(()=>root.logger?.warn?.('[vox-memory] Maintenance checkpoint pending; private writes remain blocked until recovery.'));
+  // Until all durable rows and their grant keys agree, publish NO tools,
+  // prompts or control RPC. A failed storage write is resumed on next open.
+  try {
+    await engine.recover();
+    await unifyDomain(domain);
+    for(const [id] of [...domain.table('couplings').entries()])await settleCoupling(id);
+  } catch(error){await domain.close();throw error;}
+  // Reconcile a crashed assistant-on change: its receiver epoch is the commit
+  // point. If it didn't commit, restore exactly the old (possibly absent) grant.
+  async function settleCoupling(id){
+    const journal=domain.table('couplings'),pending=journal.get(id);
+    if(!pending)return;
+    const current=domain.table('receivers').get(id),grants=domain.table('grants'),key=grantKey(PERSONAL_SCOPE,id);
+    if(!current?.enabled||current.epoch!==pending.epoch){
+      if(pending.beforeGrant)await grants.put(key,pending.beforeGrant);
+      else await grants.delete(key);
+    }
+    await journal.delete(id);
+  }
   const organizer=createOrganizer({engine,runs:domain.table('runs'),route:()=>root.get?.('agentDefaultModel')?.currentSelection(),llm:()=>root.get?.('llm')});
   await organizer.recover();
   const chatTools=createChatToolsConfig({
@@ -77,8 +96,8 @@ export async function apply(root, rawConfig = {}) {
   const eventChains = new Map();
   const pendingBindings=new WeakMap();
   const pendingBindingJobs=new Set();
-  const receiverSettings=domain.table('receivers'),listenerPrefs=domain.table('listenerprefs');
-  const receiverMutations=new Map();
+  const receiverSettings=domain.table('receivers'),grantStore=domain.table('grants');
+  const receiverMutations=new Map(),controlQueues=new Map();
   let disposed = false;
 
   const presetOf=agent=>livePreset(agent,root.get?.('agentPresets'));
@@ -87,7 +106,22 @@ export async function apply(root, rawConfig = {}) {
   const bindingOf=id=>engine.bindingFor(id);
   const settingsOf=id=>receiverSettings.get(id);
   function roleOf(id,preset){
-    return receiverPolicy({preset,binding:bindingOf(id),setting:settingsOf(id),defaultEnabled:config.presetBindings.includes(XIAOZI_PRESET)});
+    const policy=receiverPolicy({preset,binding:bindingOf(id),setting:settingsOf(id),defaultEnabled:config.presetBindings.includes(XIAOZI_PRESET)});
+    if(!policy.enabled)return policy;
+    const g=grantStore.get(grantKey(PERSONAL_SCOPE,id));
+    if(g?.enabled===false||(!g||g.mode==='default')&&preset!==XIAOZI_PRESET)return {...policy,enabled:false};
+    if(g){
+      // Stored identity anchors are not a workspace partition. A stale pin
+      // requires fresh user consent; never silently repin after a move.
+      const agent=root.agents.get(id);
+      if(agent){
+        let groups;
+        try{groups=registry()?.list().filter(w=>w.sessionIds.includes(id));}catch{}
+        if(!groups||groups.length>1||(groups[0]?.id??null)!==g.workspace||(agent.session.header.cwd??null)!==g.cwd)
+          return {...policy,enabled:false};
+      }
+    }
+    return policy;
   }
   function privateScopeOf(id,observation){
     const binding=bindingOf(id),setting=settingsOf(id);
@@ -128,11 +162,7 @@ export async function apply(root, rawConfig = {}) {
     }catch{return {known:false,memory:false,history:false,program:false};}
   }
 
-  function hasScope(sessionId,scope){
-    if(scope===PERSONAL_SCOPE)return true;
-    try{return !!registry()?.list().some(w=>scope==='workspace:'+encodeURIComponent(w.id)&&w.sessionIds.includes(sessionId));}
-    catch{return false}
-  }
+  const hasScope=(_sessionId,scope)=>scope===PERSONAL_SCOPE;
   function isBlank(agent){
     try{
       const m=root.get?.('sessionQuery')?.getListMetadata?.(agent.session);
@@ -156,18 +186,20 @@ export async function apply(root, rawConfig = {}) {
   // The fence is synchronous: old prompt/tool closures and queued writes
   // cannot use a receiver while its durable permission is being changed.
   // Serialize same-session changes; no new attachment until the last settles.
-  function mutateReceiver(sessionId,work){
-    const previous=receiverMutations.get(sessionId),token={};
-    receiverMutations.set(sessionId,token);detach(sessionId);
-    const job=Promise.resolve(previous?.promise).catch(()=>{}).then(async()=>{
-      // A write already committing for an earlier completed turn settles
-      // before we acknowledge the OFF operation, never after it.
-      await eventChains.get(sessionId);
+  function mutateReceiver(sessionId,work,receiver=true){
+    // Source-only access changes are serialized with assistant-on, but must
+    // not detach tools or cancel learning in an already-admitted native turn.
+    const token={};
+    if(receiver){receiverMutations.set(sessionId,token);detach(sessionId);}
+    const job=Promise.resolve(controlQueues.get(sessionId)).catch(()=>{}).then(async()=>{
+      if(receiver)await eventChains.get(sessionId);
+      await settleCoupling(sessionId);
       return work();
     });
-    token.promise=job;
+    controlQueues.set(sessionId,job);
     return job.finally(async()=>{
-      if(receiverMutations.get(sessionId)!==token)return;
+      if(controlQueues.get(sessionId)===job)controlQueues.delete(sessionId);
+      if(!receiver||receiverMutations.get(sessionId)!==token)return;
       receiverMutations.delete(sessionId);
       const live=root.agents.get(sessionId);
       if(live&&!disposed)await consider(live).catch(error=>logError(root,'refreshing receiver',error));
@@ -175,60 +207,43 @@ export async function apply(root, rawConfig = {}) {
   }
 
   async function bindFromSettings(sessionId,scope){
-    const agent=root.agents.get(sessionId);
-    if(archived(sessionId))throw new MemoryError('SCOPE_DENIED','该会话已归档；请先取消归档并打开，已有绑定不会被删除。');
-    if(!agent)throw new MemoryError('SCOPE_DENIED','未找到已打开的会话。请在 DSH 中打开目标会话并核对完整 ID。');
-    if(!eligible(agent)||!attachments.has(sessionId))throw new MemoryError('SCOPE_DENIED','此会话未启用有效的小紫记忆。');
-    if(!hasScope(sessionId,scope))throw new MemoryError('SCOPE_DENIED','目标必须是个人或此会话所属的工作区，不能跨工作区绑定。');
-    if(bindingOf(sessionId)?.scope===scope)return {changed:false};
-    if(running(agent)||!isBlank(agent))throw new MemoryError('NEW_SESSION_REQUIRED','此会话已有原生上下文。请新建空白会话，再绑定新作用域。');
-    return mutateReceiver(sessionId,async()=>{
-      if(!liveOwnerSession(agent)||!presetOf(agent)||running(agent)||!isBlank(agent)||!hasScope(sessionId,scope)||archived(sessionId))
-        throw new MemoryError('SCOPE_DENIED','会话状态或工作区变化；未更改作用域。');
-      await discardQueued(sessionId);
-      const setting=settingsOf(sessionId);
-      await engine.bindSession(sessionId,scope,{source:'user'});
-      if(setting)await receiverSettings.put(sessionId,receiverRecord(setting.enabled,scope,agent,setting.everEnabled));
-      return {changed:true};
-    });
+    if(scope!==PERSONAL_SCOPE)throw new MemoryError('INVALID_SCOPE','记忆已经统一，请刷新小紫设置。');
+    if(!bindingOf(sessionId)||!liveOwnerSession(root.agents.get(sessionId)))throw new MemoryError('SCOPE_DENIED','请先在此会话中开启紫 · 助手。');
+    return {changed:false};
   }
 
-  async function setReceiver(sessionId,enabled,requestedScope){
-    const live=root.agents.get(sessionId),previousPolicy=roleOf(sessionId,live?presetOf(live):null);
-    const existing=bindingOf(sessionId),setting=settingsOf(sessionId);
-    if(enabled&&(!liveOwnerSession(live)||!presetOf(live)||archived(sessionId)))
-      throw new MemoryError('SCOPE_DENIED','请打开有效的、未归档的独立会话后启用小紫。');
-    if(enabled&&running(live))throw new MemoryError('SESSION_BUSY','会话正在运行；请在本轮完成或取消后启用小紫。');
-    const scope=requestedScope??setting?.scope??existing?.scope??PERSONAL_SCOPE;
-    if(enabled&&!hasScope(sessionId,scope))throw new MemoryError('SCOPE_DENIED','只能使用个人或本会话所属工作区的记忆作用域。');
-    if(enabled&&existing&&existing.scope!==scope&&(!isBlank(live)||previousPolicy.enabled))
-      throw new MemoryError('NEW_SESSION_REQUIRED','已使用的作用域不能跨聊天切换；请使用已有作用域或新建空白会话。');
-    if(enabled&&previousPolicy.enabled&&existing?.scope===scope&&setting?.enabled===true)return {message:'本会话已启用小紫。'};
-    if(!enabled&&!live&&!existing&&!setting)throw new MemoryError('NOT_FOUND','未找到此会话的记忆绑定。');
+  async function setReceiver(sessionId,enabled,requestedScope,signal){
+    if(requestedScope!==undefined&&!hasScope(sessionId,requestedScope))throw new MemoryError('INVALID_SCOPE','记忆已经统一，请刷新小紫设置。');
     return mutateReceiver(sessionId,async()=>{
       const agent=root.agents.get(sessionId),prior=settingsOf(sessionId),bound=bindingOf(sessionId);
-      const chosen=enabled?scope:bound?.scope??prior?.scope??PERSONAL_SCOPE;
+      signal?.throwIfAborted();
       if(enabled){
-        if(!liveOwnerSession(agent)||!presetOf(agent)||archived(sessionId)||!hasScope(sessionId,chosen)||running(agent))
-          throw new MemoryError('SCOPE_DENIED','会话模式、工作区或运行状态已变化；请在空闲时重试。');
-        if(bound&&bound.scope!==chosen&&!isBlank(agent))throw new MemoryError('NEW_SESSION_REQUIRED','已有原生会话不能更换记忆作用域。');
-        const preset=presetOf(agent),record=receiverRecord(true,chosen,agent,true);
-        if(!bound||bound.scope!==chosen)await engine.bindSession(sessionId,chosen,{source:'user'});
-        // If DSH admitted a new turn during storage, fail closed instead of
-        // joining that turn halfway through.
-        if(!liveOwnerSession(agent)||presetOf(agent)!==preset||archived(sessionId)||!hasScope(sessionId,chosen)||running(agent))
-          throw new MemoryError('SESSION_BUSY','启用前会话状态发生变化，请在空闲时重试。');
-        await receiverSettings.put(sessionId,record);
-        if(!liveOwnerSession(agent)||presetOf(agent)!==preset||archived(sessionId)||!hasScope(sessionId,chosen)||running(agent)){
-          await receiverSettings.put(sessionId,receiverRecord(false,chosen,agent,true));
-          throw new MemoryError('SESSION_BUSY','启用期间会话开始运行或状态变化，已保持关闭，请稍后重新启用。');
-        }
-        return {message:'已启用本会话的小紫长期记忆上下文和后续自动学习；检索工具以宿主当前模式的实际可用性为准，原生模式不变。'};
+        if(!liveOwnerSession(agent)||!presetOf(agent)||archived(sessionId))throw new MemoryError('SCOPE_DENIED','请打开有效的未归档会话。');
+        if(running(agent))throw new MemoryError('SESSION_BUSY','请在本轮完成后开启紫 · 助手。');
+        if(prior?.enabled&&roleOf(sessionId,presetOf(agent)).enabled)return {message:'紫 · 助手和紫 · 检索已开启。'};
+        const preset=presetOf(agent),record=receiverRecord(true,PERSONAL_SCOPE,agent,true);
+        const still=()=>liveOwnerSession(agent)&&presetOf(agent)===preset&&!running(agent)&&!archived(sessionId);
+        if(!bound)await engine.bindSession(sessionId,PERSONAL_SCOPE,{source:'user'});
+        if(!still())throw new MemoryError('SESSION_BUSY','会话已变化，请在空闲时重试。');
+        const key=grantKey(PERSONAL_SCOPE,sessionId),journal=domain.table('couplings');
+        await journal.put(sessionId,{epoch:record.epoch,beforeGrant:grantStore.get(key)??null});
+        try{
+          await historyAccess.allowCurrent(PERSONAL_SCOPE,agent,signal);
+          signal?.throwIfAborted();
+          if(!still())throw new MemoryError('SESSION_BUSY','会话已变化，请在空闲时重试。');
+          await receiverSettings.put(sessionId,record);
+          if(!still()){
+            await receiverSettings.put(sessionId,receiverRecord(false,PERSONAL_SCOPE,agent,true));
+            throw new MemoryError('SESSION_BUSY','会话已变化，助手仍关闭。');
+          }
+        }finally{await settleCoupling(sessionId);}
+        return {message:'已开启紫 · 助手和紫 · 检索。'};
       }
-      const hadPrivate=!!prior?.everEnabled||!!(agent&&roleOf(sessionId,presetOf(agent)).enabled)||!!(bound&&bound.source==='preset');
-      await receiverSettings.put(sessionId,receiverRecord(false,chosen,agent,hadPrivate));
+      if(!agent&&!bound&&!prior)throw new MemoryError('NOT_FOUND','未找到此会话。');
+      const hadPrivate=!!prior?.everEnabled||!!(agent&&roleOf(sessionId,presetOf(agent)).enabled)||bound?.source==='preset';
+      await receiverSettings.put(sessionId,receiverRecord(false,PERSONAL_SCOPE,agent,hadPrivate));
       await discardQueued(sessionId);
-      return {message:'已关闭本会话的小紫长期记忆、工具和自动学习；已写入原生对话的历史内容不会被追回。'};
+      return {message:'已关闭紫 · 助手。紫 · 检索可独立设置。'};
     });
   }
 
@@ -238,16 +253,37 @@ export async function apply(root, rawConfig = {}) {
       await consider(agent);
   }
   async function setSource(sessionId,scope,enabled,signal){
-    if(enabled){await settleNativeBinding(sessionId);signal?.throwIfAborted();await historyAccess.allow(scope,sessionId,signal);return {message:'已允许小紫在所选作用域按需检索此会话。'};}
-    await historyAccess.revoke(scope,sessionId,signal);
-    return {message:'已关闭所选作用域的后续历史检索；其他作用域及已显示引文不变。'};
+    if(scope!==PERSONAL_SCOPE)throw new MemoryError('INVALID_SCOPE','记忆已经统一，请刷新小紫设置。');
+    await settleNativeBinding(sessionId);signal?.throwIfAborted();
+    return mutateReceiver(sessionId,async()=>{
+      const agent=root.agents.get(sessionId);
+      const setting=settingsOf(sessionId),binding=bindingOf(sessionId);
+      let preset=agent?presetOf(agent):null;
+      if(!enabled&&!agent&&binding&&(!setting||setting.enabled)){
+        // Revoking an ordinary source should not require either its contents
+        // or even a working native catalog. Only an ambiguous cold assistant
+        // needs a preset hint; default conservatively if metadata is unavailable.
+        try{preset=(await sessionCatalog.metadataOne(sessionId,signal))?.preset??null;}
+        catch(error){signal?.throwIfAborted();if(setting?.enabled||!setting&&binding.source==='preset')throw new MemoryError('ASSISTANT_REQUIRES_SOURCE','请先关闭该会话的助手，再撤销来源。');}
+      }
+      const assistant=roleOf(sessionId,preset).enabled;
+      if(!enabled&&assistant)throw new MemoryError('ASSISTANT_REQUIRES_SOURCE','请先关闭本会话的紫 · 助手，再关闭紫 · 检索。');
+      if(preset&&setting?.enabled&&!assistant){
+        // An invalidated source pin disabled the coupled receiver. Regranting
+        // the source alone must not restore that old assistant epoch.
+        await receiverSettings.put(sessionId,receiverRecord(false,PERSONAL_SCOPE,agent,true));
+      }
+      if(enabled)await historyAccess.allow(scope,sessionId,signal);
+      else await historyAccess.revoke(scope,sessionId,signal);
+      return {message:enabled?'已允许其他小紫助手按需检索此会话。':'已停止将此会话作为后续检索的来源。'};
+    },false);
   }
   async function effectiveGrants(signal){
     const rows=await metadata(signal),result=[];
-    for(const row of rows)result.push(...historyAccess.statusFor(row.id,row,bindingOf(row.id)).grants);
+    for(const row of rows){const required=roleOf(row.id,row.preset).enabled;for(const g of historyAccess.statusFor(row.id,row,bindingOf(row.id)).grants)result.push({...g,assistantRequired:required});}
     return result;
   }
-  const DEFAULT_LIST_NAME='小紫监听的会话';
+  const DEFAULT_LIST_NAME='小紫监听';
   async function listListeners(signal){
     const items=[];
     for(const row of await metadata(signal)){
@@ -257,10 +293,7 @@ export async function apply(root, rawConfig = {}) {
         updatedAt:row.updatedAt??0,scopes:status.scopes,defaulted:status.defaulted});
     }
     items.sort((a,b)=>b.updatedAt-a.updatedAt||a.id.localeCompare(b.id));
-    return {items,name:listenerPrefs.get('listeners')?.name??DEFAULT_LIST_NAME};
-  }
-  async function renameListeners(name){
-    await listenerPrefs.put('listeners',{name});return {message:'已修改虚拟监听列表名称。'};
+    return {items,name:DEFAULT_LIST_NAME};
   }
   async function sessionControls(id,signal){
     await settleNativeBinding(id);signal?.throwIfAborted();
@@ -268,8 +301,9 @@ export async function apply(root, rawConfig = {}) {
     if(!row?.exists)return {sessionId:id,exists:false,source:{enabled:false,scope:null,scopes:[],storedScopes:[],allowedScopes:[],defaulted:false},
       receiver:{enabled:false,scope:null,allowedScopes:[],defaulted:false},canToggleSource:false,canToggleReceiver:false,reason:'未找到原生会话。'};
     const binding=bindingOf(id),role=roleOf(id,row.preset),source=historyAccess.statusFor(id,row,binding);
-    const storedScopes=historyAccess.list().filter(g=>g.sourceId===id).map(g=>g.scope);
-    const nativeScopes=[PERSONAL_SCOPE,...(row.workspaceId?['workspace:'+encodeURIComponent(row.workspaceId)]:[])];
+    const stored=grantStore.get(grantKey(PERSONAL_SCOPE,id));
+    const storedScopes=stored&&stored.enabled!==false?[PERSONAL_SCOPE]:[];
+    const nativeScopes=[PERSONAL_SCOPE];
     const privateScope=row.privateScope??(row.preset===XIAOZI_PRESET?binding?.scope:null);
     const sourceAllowed=row.derived||row.membershipKnown===false||row.privateUnknown||row.formatStatus==='migration-required'||row.preset===XIAOZI_PRESET&&!privateScope?[]:
       privateScope?nativeScopes.filter(s=>s===privateScope):nativeScopes;
@@ -280,10 +314,10 @@ export async function apply(root, rawConfig = {}) {
     const {grants:_entries,entries:_display,...sourceView}=source;
     const active=eligible(agent)&&attachments.has(id);
     return {sessionId:id,exists:true,workspaceId:row.workspaceId,workspaceTitle:row.workspaceTitle,archived:row.archived,preset:row.preset,
-      source:{...sourceView,scope:source.scope??sourceAllowed[0]??storedScopes[0]??null,storedScopes,allowedScopes:sourceAllowed},
+      source:{...sourceView,assistantRequired:role.enabled,scope:source.scope??sourceAllowed[0]??storedScopes[0]??null,storedScopes,allowedScopes:sourceAllowed},
       receiver:{enabled:role.enabled,storedEnabled:storedRole?.enabled===true,scope:role.scope,defaulted:role.defaulted,allowedScopes:receiverAllowed,active,
         search:active?nativeSearchAccess(agent):null},
-      canToggleSource:sourceAllowed.length>0||storedScopes.length>0,canToggleReceiver,
+      canToggleSource:!role.enabled&&(sourceAllowed.length>0||storedScopes.length>0),canToggleReceiver,
       reason:row.archived?'会话已归档，不能执行接收；原有来源授权仍须复核。':row.derived?'派生或子会话不能启用此功能。':!canEnable&&!role.enabled?'请打开空闲的有效会话后启用接收。':undefined};
   }
 
@@ -423,8 +457,8 @@ export async function apply(root, rawConfig = {}) {
       '  /vox-memory confirm <id>         accept a pending model proposal',
       '  /vox-memory reject <id>          dismiss a pending model proposal',
       '  /vox-memory instruction <text>   add an explicit user-enabled instruction',
-      '  /vox-memory bind <scope>         bind this session to personal or workspace:<id>',
-      '  /vox-memory wipe confirm         permanently delete this scope\'s memories',
+      '  /vox-memory bind personal        compatibility alias (one unified memory)',
+      '  /vox-memory wipe confirm-all     permanently delete all unified memories',
     ].join('\n');
   }
 
@@ -445,15 +479,13 @@ export async function apply(root, rawConfig = {}) {
           if (action === 'help' || action === '') return {kind: 'success', text: commandHelp()};
           if (action === 'bind') {
             const scope = rest;
-            if (!scope) return {kind: 'error', text: 'Usage: /vox-memory bind personal | workspace:<id>'};
-            if(scope!=='personal'&&!root.get?.('workspaceRegistry')?.list().some(w=>scope==='workspace:'+encodeURIComponent(w.id)&&w.sessionIds.includes(sessionId)))return {kind:'error',text:'Not a member of that workspace.'};
+            if(scope!==PERSONAL_SCOPE)return {kind:'error',text:'Vox now uses one unified owner memory. Use the session switches.'};
             await bindFromSettings(sessionId,scope);
-            const binding = engine.bindingFor(sessionId);
-            return {kind: 'success', text: `This session now uses ${binding.scope}. Existing memories were not copied.`};
+            return {kind:'success',text:'This session uses unified Vox memory.'};
           }
           const binding = engine.bindingFor(sessionId);
           if (!binding) {
-            return {kind: 'error', text: 'This session has no memory scope. Run /vox-memory bind personal (or workspace:<id>) first.'};
+            return {kind: 'error', text: 'This session has no memory scope. Enable 紫 · 助手 in the session first.'};
           }
           const scope = binding.scope;
           if (action === 'list') {
@@ -535,7 +567,7 @@ export async function apply(root, rawConfig = {}) {
             };
           }
           if (action === 'wipe') {
-            if (rest !== 'confirm') return {kind: 'error', text: 'This permanently deletes this scope\'s memories. Run /vox-memory wipe confirm.'};
+            if (rest !== 'confirm-all') return {kind: 'error', text: 'This permanently deletes ALL unified Vox memories, including migrated workspaces. Run /vox-memory wipe confirm-all.'};
             const count = await engine.forgetAll({scope});
             return {kind: 'success', text: `Permanently deleted ${count} memory record(s) in ${scope}.`};
           }
@@ -666,12 +698,14 @@ export async function apply(root, rawConfig = {}) {
         sessionId,
         run: async () => {
           if(!bound.currentScope())return;
+          let workspaceId;
+          try{const groups=registry()?.list().filter(w=>w.sessionIds.includes(sessionId));if(groups?.length===1)workspaceId=groups[0].id;}catch{}
           await engine.queueWrite({
             scope: bound.scope,
             kind: directive.kind,
             text: directive.text,
             source: {
-              kind: 'user', sessionId, seq: event.seq, turn: boundary.lastTurn,
+              kind: 'user', sessionId, seq: event.seq, turn: boundary.lastTurn, ...(workspaceId?{workspaceId}:{}),
               quote:text,rule:directive.rule,receiverEpoch:bound.epoch,receiverPreset:bound.preset,
               ...(Number.isSafeInteger(event.time)?{observedAt:event.time}:{}),
             },
@@ -707,7 +741,7 @@ export async function apply(root, rawConfig = {}) {
     root.inject(['connection'], (connectionCtx) => {
       connectionCtx.effect(() => connectionCtx.connection.rpc.handle(
         MEMORY_RPC_CHANNEL,
-        createMemoryAdmin({engine,historyAccess,organizer,bindScope:bindFromSettings,sessionCatalog,sessionControls,setSource,setReceiver,listListeners,renameListeners,effectiveGrants,chatTools}),
+        createMemoryAdmin({engine,historyAccess,organizer,bindScope:bindFromSettings,sessionCatalog,sessionControls,setSource,setReceiver,listListeners,effectiveGrants,chatTools,migration:()=>migrationView(domain),dismissMigration:()=>dismissMigration(domain),assistantRequired:id=>{const a=root.agents.get(id);return a?roleOf(id,presetOf(a)).enabled:settingsOf(id)?.enabled===true;}}),
       ));
     });
   }
@@ -715,7 +749,7 @@ export async function apply(root, rawConfig = {}) {
   root.effect(() => async () => {
     disposed = true;
     for (const sessionId of [...attachments.keys()]) detach(sessionId);
-    await Promise.allSettled([...receiverMutations.values()].map(v=>v.promise).concat([...pendingBindingJobs,...eventChains.values()]));
+    await Promise.allSettled([...controlQueues.values()].concat([...pendingBindingJobs,...eventChains.values()]));
     await chatTools.close?.();
     await organizer.close();
     await domain.close();

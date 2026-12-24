@@ -33,7 +33,7 @@ export function memoryTables() {
     revisions: memoryTable(),
     candidates: memoryTable(),
     writes: memoryTable(),
-    bindings: memoryTable(), runs: memoryTable(), grants: memoryTable(), receivers:memoryTable(),listenerprefs:memoryTable(), chattoolconfig:memoryTable(), maintenance: memoryTable(), forgotten: memoryTable(),
+    bindings: memoryTable(), runs: memoryTable(), grants: memoryTable(), receivers:memoryTable(),listenerprefs:memoryTable(), couplings:memoryTable(),scopeupgrade:memoryTable(),chattoolconfig:memoryTable(), maintenance: memoryTable(), forgotten: memoryTable(),
   };
 }
 

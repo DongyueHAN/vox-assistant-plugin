@@ -13,6 +13,7 @@ export function loadLocalVoxMedia(instance, signal) {
         ![0,3].includes(media.cues.length)||!media.cues.every(cue)) return;
       dailyPortraitOptions.portraitSrc=media.portrait;dailyPortraitOptions.kittenSrc=media.mark;
       bundledWakeClips.splice(0,bundledWakeClips.length,...media.cues);
+      completionClipIndex=['wake-1','wake-2','wake-3'].indexOf(media.completionCue);
       instance.refreshAvatar();
     }).catch(()=>{});
 }
@@ -22,7 +23,7 @@ export function addLocalMediaAdapter(fragment) {
     if(!fragment.includes(before))throw Error('local media renderer hook changed');
     fragment=fragment.replace(before,after);
   };
-  replace('function mountVoxDesktop(bridge,onPending,pendingChannel){', loadLocalVoxMedia.toString()+'\nfunction mountVoxDesktop(bridge,onPending,pendingChannel){\n  const mediaLifetime=new AbortController();');
+  replace('function mountVoxDesktop(bridge,onPending,pendingChannel){', 'let completionClipIndex=-1;\n'+loadLocalVoxMedia.toString()+'\nfunction mountVoxDesktop(bridge,onPending,pendingChannel){\n  const mediaLifetime=new AbortController();');
   replace('window.__voxPurpleInstance=instance;', 'window.__voxPurpleInstance=instance;\n    loadLocalVoxMedia(instance,mediaLifetime.signal);');
   replace('instance.dispose();theme.remove();','mediaLifetime.abort();instance.dispose();theme.remove();');
   return fragment;

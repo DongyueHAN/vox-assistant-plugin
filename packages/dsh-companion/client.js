@@ -659,16 +659,31 @@ g.VoxPurpleState={createGate}
 // A full, permission-filtered snapshot owns the inbox. Closing a bubble only advances the queue.
 (function (g) {
   'use strict';
+  function createCompletionEdges(){
+  let previous=new Map();
+  return (sessions,trusted)=>{
+    const next=new Map(),arrivals=[];
+    if(trusted)for(const row of sessions){
+      const id=row?.id,k=row?.turnCursor;
+      if(typeof id!=='string'||!id||!Number.isSafeInteger(k)||k < -1 || next.has(id))continue;
+      const was=previous.get(id);
+      next.set(id,was===undefined ? k : Math.max(was,k));
+      if(was!==undefined&&k>was)arrivals.push({key:JSON.stringify([id,'turn-end',k]),kind:'complete',native:true,
+        sessionId:id,title:String(row.title||'未命名会话').slice(0,120)});
+    }
+    previous=next;return arrivals;
+  };
+}
   const kinds = new Set(['approval', 'choice', 'manual']);
   const valid = x => typeof x === 'string' && x.length > 0 && x.length <= 1024;
   function createInbox(paint,{now=Date.now,mergeMs=8000}={}) {
     let pending=[], latest=new Map(), visible=new Map(), alerts=[], bundle, previousSessions, previousPhase, baseline=false;
-    const notified=new Map(), completions=new Map();
+    const notified=new Map(), completions=new Map(), edges=createCompletionEdges();
     let phase='loading';
     function entries(group) {
       if(group.completion){
         const {completion}=group;
-        return completions.get(completion.sessionId)===completion.key&&visible.has(completion.sessionId)
+        return (completion.native || completions.get(completion.sessionId)===completion.key)&&visible.has(completion.sessionId)
           ? [{...completion,title:visible.get(completion.sessionId)}]:[];
       }
       const seen=new Set(), items=[];
@@ -679,10 +694,10 @@ g.VoxPurpleState={createGate}
       }
       return items;
     }
-    function display(sound=false){
+    function display(sound=false,turnChimes=[]){
       alerts=alerts.filter(group=>entries(group).length);
       const items=alerts.length?entries(alerts[0]):[];
-      paint({phase,pending,bubble:items.length?{...items[0],merged:items.length,rolledUp:alerts[0]===bundle&&bundle.rolledUp}:null,sound});
+      paint({phase,pending,bubble:items.length?{...items[0],merged:items.length,rolledUp:alerts[0]===bundle&&bundle.rolledUp}:null,sound,turnChimes});
     }
     function accept(snapshot) {
       if(!Array.isArray(snapshot?.sessions))return;
@@ -692,6 +707,7 @@ g.VoxPurpleState={createGate}
       previousPhase=phase=nextPhase;
       const nextVisible=new Map(), next=new Map(), arrival=[];
       const trustworthy=phase==='ready'||phase==='partial';
+      const fresh=edges(snapshot.sessions,trustworthy);
       const timestamp=now(),announce=trustworthy&&(baseline||snapshot.phase===undefined);
       function enqueue(item){
         const seen=notified.has(item.key);
@@ -741,16 +757,17 @@ g.VoxPurpleState={createGate}
         bySession.set(item.sessionId,{...representative,since:Math.min(row.since,item.since)});
       }
       pending=Object.freeze([...bySession.values()].sort((a,b)=>a.since-b.since).map(Object.freeze));
-      let sound=false;
+      for(const item of fresh)enqueue(item);
+      const turnChimes=[];let sound=false;
       for(const item of arrival){
-        if(item.kind==='complete'){alerts.push({completion:item});continue}
+        if(item.kind==='complete'){alerts.push({completion:item});if(item.native){sound='turn';turnChimes.push(item.key);}continue}
         if(!bundle||timestamp-bundle.created>mergeMs||timestamp<bundle.created){
           bundle={keys:new Set(),created:timestamp,rolledUp:false};
-          alerts.push(bundle);sound=true;
+          alerts.push(bundle);sound=sound||true;
         }else if(!alerts.includes(bundle)){alerts.push(bundle);bundle.rolledUp=true}
         bundle.keys.add(item.key);
       }
-      display(sound);
+      display(sound,turnChimes);
     }
     function dismiss(key,all=false){
       for(const group of alerts){
@@ -873,16 +890,52 @@ g.VoxPurpleState={createGate}
       } catch {}
     }
     const foreground=()=>document.visibilityState==='visible'&&document.hasFocus();
-    function ping() {
-      if(!soundEnabled||!foreground())return;
+    async function ringCompletionOnce(key, play, env=globalThis){
+  if(!env.navigator?.locks?.request||!env.crypto?.subtle)return play();
+  let digest;
+  try{
+    const bytes=await env.crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
+    digest=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+  }catch{return play()}
+  return env.navigator.locks.request('vox-companion/completion-sound',async()=>{
+    const slot='voxPurple.bellReceipts.v1',now=Date.now();
+    let receipts=[];
+    try{
+      const parsed=JSON.parse(env.localStorage.getItem(slot)||'[]');
+      if(Array.isArray(parsed))receipts=parsed.filter(r=>Array.isArray(r)&&typeof r[0]==='string'&&
+        Number.isFinite(r[1])&&r[1]>now-30000&&r[1]<=now).slice(-63);
+    }catch{}
+    if(receipts.some(r=>r[0]===digest))return false;
+    if(!await play())return false;
+    try{env.localStorage.setItem(slot,JSON.stringify([...receipts,[digest,Date.now()]]))}catch{}
+    return true;
+  });
+}
+    function playPinnedCompletion(audio,clips,index,finished){
+  if(!Number.isInteger(index)||index<0||index>=3||!clips[index])return false;
+  const pcm=atob(clips[index]);
+  if(pcm.length<10000||pcm.length>106000||pcm.length%2)return false;
+  const buffer=audio.createBuffer(1,pcm.length/2,24000),view=buffer.getChannelData(0);
+  for(let i=0;i<view.length;i++){
+    const v=pcm.charCodeAt(i*2)|(pcm.charCodeAt(i*2+1)<<8);
+    view[i]=(v>=32768?v-65536:v)/32768;
+  }
+  const source=audio.createBufferSource();
+  source.buffer=buffer;source.connect(audio.destination);
+  source.onended=()=>{source.disconnect();finished()};
+  source.start();return true;
+}
+    async function ping(native=false,deadline=Date.now()+1500) {
+      if(!soundEnabled || !shell.isConnected || Date.now()>deadline || (!native&&!foreground()) || (native&&(shell.dataset.phase==='speaking'||shell.classList.contains('vp-voice-active'))))return;
       try {
         if (!audio && navigator.userActivation?.hasBeenActive) unlock();
         if (!audio || audio.state==='closed') return;
         if(audio.state!=='running'){
           const opened=audio;
-          opened.resume().then(()=>{if(audio===opened&&opened.state==='running'&&foreground())ping()}).catch(()=>{});
-          return;
+          let timer;try{await Promise.race([opened.resume(),new Promise(resolve=>{timer=setTimeout(resolve,Math.max(0,deadline-Date.now()))})]);}finally{clearTimeout(timer)}
+          return audio===opened&&opened.state==='running'?ping(native,deadline):false;
         }
+        if(native&&completionClipIndex>=0){clearTimeout(idleTimer);if(playPinnedCompletion(audio,bundledWakeClips,completionClipIndex,suspendLater))return true;}
         suspendLater();
         const osc=audio.createOscillator(), gain=audio.createGain(), t=audio.currentTime;
         osc.type='sine'; osc.frequency.value=784;
@@ -891,7 +944,7 @@ g.VoxPurpleState={createGate}
         gain.gain.exponentialRampToValueAtTime(.0001,t+.30);
         osc.connect(gain); gain.connect(audio.destination);
         osc.onended=()=>{osc.disconnect();gain.disconnect()};
-        osc.start(t); osc.stop(t+.32);
+        osc.start(t); osc.stop(t+.32);return true;
       } catch {}
     }
     function toggleSound() {
@@ -904,7 +957,8 @@ g.VoxPurpleState={createGate}
     // Unlock once on the first gesture in the host, without requesting microphone access.
     document.addEventListener('pointerdown',unlock,true);
     document.addEventListener('keydown',unlock,true);
-    sound.onclick=toggleSound;
+    const syncBell=e=>{if(e.key!=='voxPurple.chime')return;soundEnabled=e.newValue!=='off';soundState()};
+    g.addEventListener('storage',syncBell);sound.onclick=toggleSound;
 
     function go(item) {
       try {
@@ -917,12 +971,12 @@ g.VoxPurpleState={createGate}
       empty.textContent='暂时无法打开会话，请从侧栏查看。';
       empty.hidden=false;
     }
-    function paint({pending, bubble:item, sound:chime, phase='loading'}) {
+    function paint({pending, bubble:item, sound:chime, turnChimes=[], phase='loading'}) {
       onPending?.({pending,phase});
       const sig=JSON.stringify([pending,item,!!source,phase]);
+      if(chime==='turn'){const deadline=Date.now()+1500;for(const key of turnChimes)void ringCompletionOnce(key,()=>ping(true,deadline)).catch(()=>{});}else if(chime)void ping();
       if (sig === previous) return;
       previous=sig;
-      if (chime) ping();
       badge.textContent = pending.length > 99 ? '99+' : String(pending.length);
       badge.hidden = !pending.length;
       launch.setAttribute('aria-label','小紫，'+pending.length+' 条待处理，点击展开或收起');
@@ -986,6 +1040,7 @@ g.VoxPurpleState={createGate}
     }
     function dispose() {
       stop?.(); clearTimeout(timer);
+      g.removeEventListener('storage',syncBell);
       document.removeEventListener('pointerdown',unlock,true);
       document.removeEventListener('keydown',unlock,true);
       clearTimeout(idleTimer);
@@ -4388,6 +4443,7 @@ function dailyVoiceSocket(win,location){
     return new win.WebSocket(new URL(path,root).href);
   };
 }
+let completionClipIndex=-1;
 function loadLocalVoxMedia(instance, signal) {
   if (!dailyVoiceSocket(window,location)) return;
   const endpoint=new URL('/dsh-purple-live/v1/dsh/local-media',location.href);
@@ -4402,6 +4458,7 @@ function loadLocalVoxMedia(instance, signal) {
         ![0,3].includes(media.cues.length)||!media.cues.every(cue)) return;
       dailyPortraitOptions.portraitSrc=media.portrait;dailyPortraitOptions.kittenSrc=media.mark;
       bundledWakeClips.splice(0,bundledWakeClips.length,...media.cues);
+      completionClipIndex=['wake-1','wake-2','wake-3'].indexOf(media.completionCue);
       instance.refreshAvatar();
     }).catch(()=>{});
 }
@@ -4604,7 +4661,7 @@ window.__ModuleLoader__.load({
         }
         function sameRow(prev,row) {
           return prev?.id === row.id && prev.title === row.title && prev.running === row.running
-            && prev.blank === row.blank && prev.completionId === row.completionId
+            && prev.blank === row.blank && prev.completionId === row.completionId && prev.turnCursor===row.turnCursor
             && prev.pending.length === row.pending.length && row.pending.every((p,i) =>
               p.kind===prev.pending[i].kind&&p.id===prev.pending[i].id
               &&p.since===prev.pending[i].since&&p.uncertain===prev.pending[i].uncertain);
@@ -4738,7 +4795,7 @@ window.__ModuleLoader__.load({
             needsCheck ||= !!watch.uncertain;
             const completed = previousGoals.get(id);
             const item = {id,title:row.displayTitle || row.title || '新会话',pending,running,
-              blank:!!row.blank,completionId:completed?.completed ? completed.id : null};
+              blank:!!row.blank,turnCursor:values.voxCompanionTurnCompletion,completionId:completed?.completed ? completed.id : null};
             if(!item.blank&&workbench){
               // Persist a wait clock only for a durable native question/goal
               // identity, never for an ephemeral renderer approval number.
@@ -5515,16 +5572,31 @@ g.VoxPurpleState={createGate}
 // A full, permission-filtered snapshot owns the inbox. Closing a bubble only advances the queue.
 (function (g) {
   'use strict';
+  function createCompletionEdges(){
+  let previous=new Map();
+  return (sessions,trusted)=>{
+    const next=new Map(),arrivals=[];
+    if(trusted)for(const row of sessions){
+      const id=row?.id,k=row?.turnCursor;
+      if(typeof id!=='string'||!id||!Number.isSafeInteger(k)||k < -1 || next.has(id))continue;
+      const was=previous.get(id);
+      next.set(id,was===undefined ? k : Math.max(was,k));
+      if(was!==undefined&&k>was)arrivals.push({key:JSON.stringify([id,'turn-end',k]),kind:'complete',native:true,
+        sessionId:id,title:String(row.title||'未命名会话').slice(0,120)});
+    }
+    previous=next;return arrivals;
+  };
+}
   const kinds = new Set(['approval', 'choice', 'manual']);
   const valid = x => typeof x === 'string' && x.length > 0 && x.length <= 1024;
   function createInbox(paint,{now=Date.now,mergeMs=8000}={}) {
     let pending=[], latest=new Map(), visible=new Map(), alerts=[], bundle, previousSessions, previousPhase, baseline=false;
-    const notified=new Map(), completions=new Map();
+    const notified=new Map(), completions=new Map(), edges=createCompletionEdges();
     let phase='loading';
     function entries(group) {
       if(group.completion){
         const {completion}=group;
-        return completions.get(completion.sessionId)===completion.key&&visible.has(completion.sessionId)
+        return (completion.native || completions.get(completion.sessionId)===completion.key)&&visible.has(completion.sessionId)
           ? [{...completion,title:visible.get(completion.sessionId)}]:[];
       }
       const seen=new Set(), items=[];
@@ -5535,10 +5607,10 @@ g.VoxPurpleState={createGate}
       }
       return items;
     }
-    function display(sound=false){
+    function display(sound=false,turnChimes=[]){
       alerts=alerts.filter(group=>entries(group).length);
       const items=alerts.length?entries(alerts[0]):[];
-      paint({phase,pending,bubble:items.length?{...items[0],merged:items.length,rolledUp:alerts[0]===bundle&&bundle.rolledUp}:null,sound});
+      paint({phase,pending,bubble:items.length?{...items[0],merged:items.length,rolledUp:alerts[0]===bundle&&bundle.rolledUp}:null,sound,turnChimes});
     }
     function accept(snapshot) {
       if(!Array.isArray(snapshot?.sessions))return;
@@ -5548,6 +5620,7 @@ g.VoxPurpleState={createGate}
       previousPhase=phase=nextPhase;
       const nextVisible=new Map(), next=new Map(), arrival=[];
       const trustworthy=phase==='ready'||phase==='partial';
+      const fresh=edges(snapshot.sessions,trustworthy);
       const timestamp=now(),announce=trustworthy&&(baseline||snapshot.phase===undefined);
       function enqueue(item){
         const seen=notified.has(item.key);
@@ -5597,16 +5670,17 @@ g.VoxPurpleState={createGate}
         bySession.set(item.sessionId,{...representative,since:Math.min(row.since,item.since)});
       }
       pending=Object.freeze([...bySession.values()].sort((a,b)=>a.since-b.since).map(Object.freeze));
-      let sound=false;
+      for(const item of fresh)enqueue(item);
+      const turnChimes=[];let sound=false;
       for(const item of arrival){
-        if(item.kind==='complete'){alerts.push({completion:item});continue}
+        if(item.kind==='complete'){alerts.push({completion:item});if(item.native){sound='turn';turnChimes.push(item.key);}continue}
         if(!bundle||timestamp-bundle.created>mergeMs||timestamp<bundle.created){
           bundle={keys:new Set(),created:timestamp,rolledUp:false};
-          alerts.push(bundle);sound=true;
+          alerts.push(bundle);sound=sound||true;
         }else if(!alerts.includes(bundle)){alerts.push(bundle);bundle.rolledUp=true}
         bundle.keys.add(item.key);
       }
-      display(sound);
+      display(sound,turnChimes);
     }
     function dismiss(key,all=false){
       for(const group of alerts){
@@ -5729,16 +5803,52 @@ g.VoxPurpleState={createGate}
       } catch {}
     }
     const foreground=()=>document.visibilityState==='visible'&&document.hasFocus();
-    function ping() {
-      if(!soundEnabled||!foreground())return;
+    async function ringCompletionOnce(key, play, env=globalThis){
+  if(!env.navigator?.locks?.request||!env.crypto?.subtle)return play();
+  let digest;
+  try{
+    const bytes=await env.crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
+    digest=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+  }catch{return play()}
+  return env.navigator.locks.request('vox-companion/completion-sound',async()=>{
+    const slot='voxPurple.bellReceipts.v1',now=Date.now();
+    let receipts=[];
+    try{
+      const parsed=JSON.parse(env.localStorage.getItem(slot)||'[]');
+      if(Array.isArray(parsed))receipts=parsed.filter(r=>Array.isArray(r)&&typeof r[0]==='string'&&
+        Number.isFinite(r[1])&&r[1]>now-30000&&r[1]<=now).slice(-63);
+    }catch{}
+    if(receipts.some(r=>r[0]===digest))return false;
+    if(!await play())return false;
+    try{env.localStorage.setItem(slot,JSON.stringify([...receipts,[digest,Date.now()]]))}catch{}
+    return true;
+  });
+}
+    function playPinnedCompletion(audio,clips,index,finished){
+  if(!Number.isInteger(index)||index<0||index>=3||!clips[index])return false;
+  const pcm=atob(clips[index]);
+  if(pcm.length<10000||pcm.length>106000||pcm.length%2)return false;
+  const buffer=audio.createBuffer(1,pcm.length/2,24000),view=buffer.getChannelData(0);
+  for(let i=0;i<view.length;i++){
+    const v=pcm.charCodeAt(i*2)|(pcm.charCodeAt(i*2+1)<<8);
+    view[i]=(v>=32768?v-65536:v)/32768;
+  }
+  const source=audio.createBufferSource();
+  source.buffer=buffer;source.connect(audio.destination);
+  source.onended=()=>{source.disconnect();finished()};
+  source.start();return true;
+}
+    async function ping(native=false,deadline=Date.now()+1500) {
+      if(!soundEnabled || !shell.isConnected || Date.now()>deadline || (!native&&!foreground()) || (native&&(shell.dataset.phase==='speaking'||shell.classList.contains('vp-voice-active'))))return;
       try {
         if (!audio && navigator.userActivation?.hasBeenActive) unlock();
         if (!audio || audio.state==='closed') return;
         if(audio.state!=='running'){
           const opened=audio;
-          opened.resume().then(()=>{if(audio===opened&&opened.state==='running'&&foreground())ping()}).catch(()=>{});
-          return;
+          let timer;try{await Promise.race([opened.resume(),new Promise(resolve=>{timer=setTimeout(resolve,Math.max(0,deadline-Date.now()))})]);}finally{clearTimeout(timer)}
+          return audio===opened&&opened.state==='running'?ping(native,deadline):false;
         }
+        if(native&&completionClipIndex>=0){clearTimeout(idleTimer);if(playPinnedCompletion(audio,bundledWakeClips,completionClipIndex,suspendLater))return true;}
         suspendLater();
         const osc=audio.createOscillator(), gain=audio.createGain(), t=audio.currentTime;
         osc.type='sine'; osc.frequency.value=784;
@@ -5747,7 +5857,7 @@ g.VoxPurpleState={createGate}
         gain.gain.exponentialRampToValueAtTime(.0001,t+.30);
         osc.connect(gain); gain.connect(audio.destination);
         osc.onended=()=>{osc.disconnect();gain.disconnect()};
-        osc.start(t); osc.stop(t+.32);
+        osc.start(t); osc.stop(t+.32);return true;
       } catch {}
     }
     function toggleSound() {
@@ -5760,7 +5870,8 @@ g.VoxPurpleState={createGate}
     // Unlock once on the first gesture in the host, without requesting microphone access.
     document.addEventListener('pointerdown',unlock,true);
     document.addEventListener('keydown',unlock,true);
-    sound.onclick=toggleSound;
+    const syncBell=e=>{if(e.key!=='voxPurple.chime')return;soundEnabled=e.newValue!=='off';soundState()};
+    g.addEventListener('storage',syncBell);sound.onclick=toggleSound;
 
     function go(item) {
       try {
@@ -5773,12 +5884,12 @@ g.VoxPurpleState={createGate}
       empty.textContent='暂时无法打开会话，请从侧栏查看。';
       empty.hidden=false;
     }
-    function paint({pending, bubble:item, sound:chime, phase='loading'}) {
+    function paint({pending, bubble:item, sound:chime, turnChimes=[], phase='loading'}) {
       onPending?.({pending,phase});
       const sig=JSON.stringify([pending,item,!!source,phase]);
+      if(chime==='turn'){const deadline=Date.now()+1500;for(const key of turnChimes)void ringCompletionOnce(key,()=>ping(true,deadline)).catch(()=>{});}else if(chime)void ping();
       if (sig === previous) return;
       previous=sig;
-      if (chime) ping();
       badge.textContent = pending.length > 99 ? '99+' : String(pending.length);
       badge.hidden = !pending.length;
       launch.setAttribute('aria-label','小紫，'+pending.length+' 条待处理，点击展开或收起');
@@ -5842,6 +5953,7 @@ g.VoxPurpleState={createGate}
     }
     function dispose() {
       stop?.(); clearTimeout(timer);
+      g.removeEventListener('storage',syncBell);
       document.removeEventListener('pointerdown',unlock,true);
       document.removeEventListener('keydown',unlock,true);
       clearTimeout(idleTimer);
@@ -9258,6 +9370,7 @@ function dailyVoiceSocket(win,location){
     return new win.WebSocket(new URL(path,root).href);
   };
 }
+let completionClipIndex=-1;
 function loadLocalVoxMedia(instance, signal) {
   if (!dailyVoiceSocket(window,location)) return;
   const endpoint=new URL('/dsh-purple-live/v1/dsh/local-media',location.href);
@@ -9272,6 +9385,7 @@ function loadLocalVoxMedia(instance, signal) {
         ![0,3].includes(media.cues.length)||!media.cues.every(cue)) return;
       dailyPortraitOptions.portraitSrc=media.portrait;dailyPortraitOptions.kittenSrc=media.mark;
       bundledWakeClips.splice(0,bundledWakeClips.length,...media.cues);
+      completionClipIndex=['wake-1','wake-2','wake-3'].indexOf(media.completionCue);
       instance.refreshAvatar();
     }).catch(()=>{});
 }
@@ -9474,7 +9588,7 @@ window.__ModuleLoader__.load({
         }
         function sameRow(prev,row) {
           return prev?.id === row.id && prev.title === row.title && prev.running === row.running
-            && prev.blank === row.blank && prev.completionId === row.completionId
+            && prev.blank === row.blank && prev.completionId === row.completionId && prev.turnCursor===row.turnCursor
             && prev.pending.length === row.pending.length && row.pending.every((p,i) =>
               p.kind===prev.pending[i].kind&&p.id===prev.pending[i].id
               &&p.since===prev.pending[i].since&&p.uncertain===prev.pending[i].uncertain);
@@ -9608,7 +9722,7 @@ window.__ModuleLoader__.load({
             needsCheck ||= !!watch.uncertain;
             const completed = previousGoals.get(id);
             const item = {id,title:row.displayTitle || row.title || '新会话',pending,running,
-              blank:!!row.blank,completionId:completed?.completed ? completed.id : null};
+              blank:!!row.blank,turnCursor:values.voxCompanionTurnCompletion,completionId:completed?.completed ? completed.id : null};
             if(!item.blank&&workbench){
               // Persist a wait clock only for a durable native question/goal
               // identity, never for an ephemeral renderer approval number.

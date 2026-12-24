@@ -11,8 +11,8 @@ const personal='personal',workspace='workspace:fixture';
 const clone=value=>structuredClone(value);
 const ready=(id='ordinary-id')=>({
  sessionId:id,exists:true,workspaceId:'fixture',workspaceTitle:'合成工作区',archived:false,preset:'standard',
- source:{enabled:false,scope:personal,scopes:[],storedScopes:[],allowedScopes:[personal,workspace],defaulted:false},
- receiver:{enabled:false,scope:personal,allowedScopes:[personal,workspace],defaulted:false},
+ source:{enabled:false,scope:personal,scopes:[],storedScopes:[],allowedScopes:[personal],defaulted:false},
+ receiver:{enabled:false,scope:personal,allowedScopes:[personal],defaulted:false},
  canToggleSource:true,canToggleReceiver:true,
 });
 
@@ -58,69 +58,65 @@ const textOf=n=>typeof n==='string'?n:!n||typeof n!=='object'?'':typeof n.type==
 const byAria=(ui,label)=>nodes(ui.tree).find(n=>n.props['aria-label']===label);
 const button=(ui,name)=>nodes(ui.tree).find(n=>n.type==='button'&&n.children.includes(name));
 const byId=(ui,id)=>nodes(ui.tree).find(n=>n.props.id===id);
-const choose=(ui,label,value)=>byAria(ui,label).props.onChange({target:{value}});
-const sourceSwitch=ui=>byAria(ui,'小紫可检索此会话');
-const receiverSwitch=ui=>byAria(ui,'在本会话使用小紫');
-const settingsState=()=>({records:[],inactive:[],bindings:[],candidates:[],scopes:[personal,workspace],previews:{personal:'',[workspace]:''},workspaces:[{id:'fixture',scope:workspace,title:'合成工作区'}],grants:[],model:null});
+const sourceSwitch=ui=>byAria(ui,'紫 · 检索');
+const receiverSwitch=ui=>byAria(ui,'紫 · 助手');
+const settingsState=()=>({records:[],inactive:[],bindings:[],candidates:[],scopes:[personal],previews:{personal:''},workspaces:[{id:'fixture',scope:workspace,title:'合成工作区'}],grants:[],model:null});
 const noOrganization={active:false,activeRequestId:null,runs:[],attention:[]};
 
-test('both supported seats use the same host authorization truth and exact scopes; source-only never enables receiver',async()=>{
+test('hero, header and settings read one saved state; three allowed combinations and no scope selectors',async()=>{
  const controls=ready(),calls=[];
+ const setSource=on=>{Object.assign(controls.source,{enabled:on,storedScopes:on?[personal]:[],scopes:on?[personal]:[]})};
  const host={async rpc(method,payload){
-  calls.push({method,payload});
-  if(method==='session-controls')return{ok:true,value:clone(controls)};
-  if(method==='state')return{ok:true,value:{...settingsState(),grants:controls.source.storedScopes.map(scope=>({scope,sourceId:controls.sessionId,workspace:'fixture',grantedAt:1}))}};
+  calls.push({method,payload});if(method==='session-controls')return{ok:true,value:clone(controls)};
+  if(method==='state')return{ok:true,value:{...settingsState(),grants:controls.source.storedScopes.map(scope=>({scope,sourceId:controls.sessionId,workspace:'fixture',grantedAt:1})),grantAvailability:[{scope:personal,sourceId:controls.sessionId,assistantRequired:controls.receiver.enabled}]}};
   if(method==='organization-status')return{ok:true,value:noOrganization};
+  if(method==='chat-tools-status')return{ok:true,value:{available:false,state:'unavailable'}};
   if(method==='action'){
-   if(payload.type==='set-source'){
-    const list=controls.source.storedScopes;
-    controls.source.storedScopes=payload.enabled?[...new Set([...list,payload.scope])]:list.filter(s=>s!==payload.scope);
-    controls.source.scopes=[...controls.source.storedScopes];controls.source.enabled=controls.source.scopes.length>0;
-   }else if(payload.type==='set-receiver'){controls.receiver.enabled=payload.enabled;controls.receiver.scope=payload.scope}
-   else if(payload.type==='revoke-history'){controls.source.storedScopes=controls.source.storedScopes.filter(s=>s!==payload.scope);controls.source.scopes=[...controls.source.storedScopes];controls.source.enabled=controls.source.scopes.length>0}
-   else throw Error('unexpected action');
+   if(payload.type==='set-source'||payload.type==='grant-history'||payload.type==='revoke-history'){
+    assert.ok(!controls.receiver.enabled,'must not be able to revoke a required source');
+    setSource(payload.type==='grant-history'||payload.type==='set-source'&&payload.enabled);
+   }else if(payload.type==='set-receiver'){
+    controls.receiver.enabled=payload.enabled;controls.source.assistantRequired=payload.enabled;if(payload.enabled)setSource(true);
+   }else throw Error('unexpected action');
    return{ok:true,value:{message:'已保存'}};
   }
   throw Error('unexpected endpoint '+method);
  }};
  const c=client(host);
- assert.ok(c.registrations.has('conversation.hero.options')&&c.registrations.has('conversation.session.header.utilities'));
- assert.equal(c.registrations.has('sidebar.workspaces'),false,'does not replace the native workspace tree');
- assert.equal(c.registrations.get('conversation.hero.options')({sessionId:undefined}),null,'no synthetic session id or pre-creation grant');
+ assert.equal(c.registrations.has('sidebar.workspaces'),false);
+ assert.equal(c.registrations.get('conversation.hero.options')({sessionId:undefined}),null);
  const hero=c.mount('conversation.hero.options',{sessionId:controls.sessionId}),header=c.mount('conversation.session.header.utilities',{sessionId:controls.sessionId}),settings=c.mount('settings.section');
+ const flush=async()=>{await hero.flush();await header.flush();await settings.flush()};
+ const expect=(source,assistant)=>{
+  for(const ui of [hero,header]){
+   assert.equal(sourceSwitch(ui).props['aria-checked'],source);assert.equal(receiverSwitch(ui).props['aria-checked'],assistant);
+   assert.equal(!!sourceSwitch(ui).props.disabled,assistant);
+   assert.equal(nodes(ui.tree).filter(n=>n.type==='select').length,0);
+   assert.deepEqual(nodes(ui.tree).filter(n=>n.type==='button').map(textOf),['紫 · 检索 '+(source?'开':'关'),'紫 · 助手 '+(assistant?'开':'关')]);
+  }
+  assert.equal(nodes(settings.tree).filter(n=>[ 'vox-memory-scope-select','vox-bind-target'].includes(n.props.id)).length,0);
+ };
+ const actions=()=>calls.filter(c=>c.method==='action').map(c=>c.payload);
  try{
-  await hero.flush();await header.flush();await settings.flush();
-  assert.equal(sourceSwitch(hero).props['aria-checked'],false);assert.equal(receiverSwitch(hero).props['aria-checked'],false);
-  assert.equal(hero.tree.props['data-vox-memory-seat'],'hero');assert.equal(header.tree.props['data-vox-memory-seat'],'header');
-  assert.equal(calls.filter(c=>c.method==='action').length,0,'mount never grants or enables');
-  choose(hero,'小紫检索作用域',workspace);await hero.flush();assert.equal(calls.filter(c=>c.method==='action').length,0,'selection not mutation');
-  await sourceSwitch(hero).props.onClick();await hero.flush();await header.flush();await settings.flush();
-  assert.deepEqual(calls.filter(c=>c.method==='action').at(-1).payload,{type:'set-source',sessionId:controls.sessionId,scope:workspace,enabled:true});
-  assert.equal(sourceSwitch(hero).props['aria-checked'],true);assert.equal(receiverSwitch(hero).props['aria-checked'],false);
-  choose(header,'小紫检索作用域',workspace);await header.flush();assert.equal(sourceSwitch(header).props['aria-checked'],true);
-  byId(settings,'vox-memory-scope-select').props.onChange({target:{value:workspace}});await settings.flush();
-  assert.match(textOf(byId(settings,'vox-memory-history-drawer')),/当前作用域已保存的历史授权（1）/);
-  // Personal grant is a separate explicit action; selecting it cannot widen access.
-  choose(header,'小紫检索作用域',personal);await header.flush();assert.equal(sourceSwitch(header).props['aria-checked'],false);
-  await sourceSwitch(header).props.onClick();await header.flush();await hero.flush();await settings.flush();
-  assert.equal(controls.source.storedScopes.length,2);
-  await sourceSwitch(hero).props.onClick();await hero.flush();await header.flush();await settings.flush();
-  assert.deepEqual(controls.source.storedScopes,[personal]);assert.equal(controls.receiver.enabled,false);
-  assert.match(textOf(byId(settings,'vox-memory-history-drawer')),/当前作用域已保存的历史授权（0）/);
-  choose(header,'本会话使用小紫的作用域',workspace);await header.flush();
-  await receiverSwitch(header).props.onClick();await header.flush();await hero.flush();
-  assert.deepEqual(calls.filter(c=>c.method==='action').at(-1).payload,{type:'set-receiver',sessionId:controls.sessionId,scope:workspace,enabled:true});
-  assert.deepEqual(controls.source.storedScopes,[personal],'receiver does not grant history');
-  assert.equal(receiverSwitch(hero).props['aria-checked'],true);
-  byId(settings,'vox-memory-scope-select').props.onChange({target:{value:personal}});await settings.flush();
-  await button(settings,'撤销授权').props.onClick();await settings.flush();await header.flush();
-  assert.equal(sourceSwitch(header).props['aria-checked'],false,'manual revocation updates switches without another action');
-  assert.equal(receiverSwitch(header).props['aria-checked'],true,'manual source revocation preserves receiver');
+  await flush();expect(false,false);assert.equal(actions().length,0);
+  await receiverSwitch(hero).props.onClick();await flush();expect(true,true);
+  assert.deepEqual(actions(),[{type:'set-receiver',sessionId:controls.sessionId,scope:personal,enabled:true}],'exactly one host operation couples the pair');
+  assert.equal(button(settings,'撤销授权').props.disabled,true);
+  await sourceSwitch(header).props.onClick();await flush();expect(true,true);assert.equal(actions().length,1);
+  await receiverSwitch(header).props.onClick();await flush();expect(true,false);
+  assert.equal(!!button(settings,'撤销授权').props.disabled,false);
+  await button(settings,'撤销授权').props.onClick();await flush();expect(false,false);
+  await sourceSwitch(hero).props.onClick();await flush();expect(true,false);
+  assert.equal(button(settings,'撤销授权').props.disabled,false);
+  assert.match(textOf(byId(settings,'vox-memory-history-drawer')),/已保存的历史授权（1）/);
+  await sourceSwitch(header).props.onClick();await flush();expect(false,false);
+  byId(settings,'vox-history-id').props.onChange({target:{value:controls.sessionId}});await flush();
+  await button(settings,'授权该会话').props.onClick();await flush();expect(true,false);
  }finally{hero.unmount();header.unmount();settings.unmount()}
 });
 
-test('stored but ineffective source still permits exact revocation; forbidden scope is not offered; active turn cannot enable receiver',async()=>{
- const controls=ready();controls.source.scope=personal;controls.source.storedScopes=[personal];controls.source.allowedScopes=[workspace];controls.receiver.allowedScopes=[workspace];
+test('running native turn cannot enable assistant; stale saved source can still be revoked',async()=>{
+ const controls=ready();controls.source.storedScopes=[personal];controls.source.allowedScopes=[];
  const calls=[],c=client({async rpc(method,payload){
   calls.push({method,payload});if(method==='session-controls')return{ok:true,value:clone(controls)};
   if(method==='action'){controls.source.storedScopes=[];return{ok:true,value:{}}}
@@ -128,95 +124,52 @@ test('stored but ineffective source still permits exact revocation; forbidden sc
  }});
  const ui=c.mount('conversation.session.header.utilities',{sessionId:controls.sessionId,useSession:select=>select({running:true,removed:false})});
  try{
-  await ui.flush();
-  assert.equal(sourceSwitch(ui).props['aria-checked'],true);assert.match(textOf(sourceSwitch(ui)),/已存\/不可读/);
-  assert.equal(receiverSwitch(ui).props.disabled,true);
+  await ui.flush();assert.equal(sourceSwitch(ui).props['aria-checked'],true);assert.equal(receiverSwitch(ui).props.disabled,true);
+  await receiverSwitch(ui).props.onClick();assert.equal(calls.some(c=>c.method==='action'),false);
   await sourceSwitch(ui).props.onClick();await ui.flush();
   assert.deepEqual(calls.find(c=>c.method==='action').payload,{type:'set-source',sessionId:controls.sessionId,scope:personal,enabled:false});
-  assert.equal(nodes(ui.tree).filter(n=>n.type==='select'&&n.props['aria-label']==='小紫检索作用域').length,0,'removed disallowed scope not offered');
+  assert.equal(sourceSwitch(ui).props.disabled,true);
  }finally{ui.unmount()}
 });
 
-test('stored receiver intent can be shut off even if an inconsistent mount is unavailable',async()=>{
- const controls=ready();controls.receiver={enabled:false,storedEnabled:true,active:false,scope:personal,allowedScopes:[]};
- const calls=[],c=client({async rpc(method,payload){
-  calls.push({method,payload});if(method==='session-controls')return{ok:true,value:clone(controls)};
-  if(method==='action'){controls.receiver.storedEnabled=false;return{ok:true,value:{}}}
+test('native mode limits and mount diagnostics never move or relabel the controls; errors are actionable',async()=>{
+ const controls=ready();controls.preset='chat';controls.receiver={enabled:false,storedEnabled:true,active:false,scope:personal,allowedScopes:[],search:{known:true,memory:false,history:false,program:false}};
+ controls.source.enabled=true;controls.source.assistantRequired=true;
+ let broken=false;const calls=[],c=client({async rpc(method,payload){
+  calls.push({method,payload});if(method==='session-controls')return broken?{ok:false,error:{message:'合成连接故障'}}:{ok:true,value:clone(controls)};
+  if(method==='action')return{ok:false,error:{message:'助手状态未更新，请重试'}};
   throw Error('unexpected RPC');
  }});
- const ui=c.mount('conversation.session.header.utilities',{sessionId:controls.sessionId,useSession:select=>select({running:true,removed:false})});
+ const ui=c.mount('conversation.session.header.utilities',{sessionId:controls.sessionId});
  try{
-  await ui.flush();
-  assert.equal(receiverSwitch(ui).props['aria-checked'],true);assert.match(textOf(receiverSwitch(ui)),/已开\/未挂载/);
-  assert.equal(receiverSwitch(ui).props.disabled,false);
+  await ui.flush();assert.equal(textOf(receiverSwitch(ui)),'紫 · 助手 开');assert.equal(receiverSwitch(ui).props.disabled,false);
+  assert.equal(sourceSwitch(ui).props.disabled,true);assert.equal(nodes(ui.tree).filter(n=>n.props.role==='status').length,0);
   await receiverSwitch(ui).props.onClick();await ui.flush();
-  assert.deepEqual(calls.find(c=>c.method==='action').payload,{type:'set-receiver',sessionId:controls.sessionId,scope:personal,enabled:false});
-  assert.equal(receiverSwitch(ui).props['aria-checked'],false);assert.equal(sourceSwitch(ui).props['aria-checked'],false);
+  assert.ok(nodes(ui.tree).find(n=>n.props.role==='alert'&&textOf(n).includes('助手状态未更新')));
+  assert.equal(receiverSwitch(ui).props['aria-checked'],true,'failure does not optimistically change saved state');
+  broken=true;await receiverSwitch(ui).props.onClick();await ui.flush();assert.ok(button(ui,'重试读取权限'));
+  broken=false;button(ui,'重试读取权限').props.onClick();await ui.flush();assert.ok(receiverSwitch(ui));
  }finally{ui.unmount()}
 });
 
-test('receiver distinguishes native mode direct-search restrictions from independent context, learning and listen grants',async()=>{
- for(const {search,match,notice,absent} of [
-  {search:{known:true,memory:false,history:false,program:false},match:/开\/检索受限/,notice:/不可直接使用记忆检索、历史检索工具/,absent:/可能通过程序接口/},
-  {search:{known:true,memory:true,history:false,program:true},match:/开\/检索受限/,notice:/不可直接使用历史检索工具.*可能通过程序接口/,absent:/不可直接使用记忆检索/},
-  {search:{known:true,memory:false,history:true,program:false},match:/开\/检索受限/,notice:/不可直接使用记忆检索工具/,absent:/历史检索工具/},
-  {search:{known:false,memory:true,history:true,program:true},match:/开\/检索待确认/,notice:/暂无法确认当前模式的直接检索工具权限/,absent:/可能通过程序接口/},
-  {search:null,match:/开\/检索待确认/,notice:/暂无法确认当前模式的直接检索工具权限/,absent:/可能通过程序接口/},
-  {search:{known:true,memory:true,history:true,program:false},match:/^使用小紫 开$/,absent:/检索受限|检索工具权限/}
- ]){
-  const controls=ready();controls.preset='chat';
-  controls.receiver={enabled:true,storedEnabled:true,active:true,scope:personal,allowedScopes:[personal],search};
-  controls.source={enabled:true,scope:personal,scopes:[personal],storedScopes:[personal],allowedScopes:[personal]};
-  const calls=[],c=client({async rpc(method,payload){calls.push({method,payload});if(method==='session-controls')return{ok:true,value:clone(controls)};throw Error('unexpected RPC')}});
-  const ui=c.mount('conversation.session.header.utilities',{sessionId:controls.sessionId});
-  try{
-   await ui.flush();
-   assert.equal(sourceSwitch(ui).props['aria-checked'],true);
-   assert.equal(receiverSwitch(ui).props['aria-checked'],true);
-   assert.match(textOf(receiverSwitch(ui)),match);
-   const content=textOf(ui.tree);
-   if(notice){assert.match(content,notice);assert.match(content,/记忆上下文和自动学习仍开启/);assert.match(content,/监听授权独立生效/)}
-   assert.doesNotMatch(content,absent);
-   assert.match(receiverSwitch(ui).props.title,/取决于原生模式及权限/);
-   assert.equal(calls.some(c=>c.method==='action'),false);
-  }finally{ui.unmount()}
- }
-});
-
-test('virtual listener panel sorts authoritative list, renames durably, collapses and uses native open only',async()=>{
- let name='小紫监听的会话';const calls=[];
- const items=[
-  {id:'old',title:'旧会话',updatedAt:1,scopes:[personal],archived:false},
-  {id:'archive',title:'归档会话',updatedAt:4,scopes:[personal],archived:true},
-  {id:'new',title:'最新会话',updatedAt:9,workspaceId:'fixture',workspaceTitle:'合成工作区',scopes:[workspace],archived:false},
+test('fixed virtual panel lists newest source first without inner drawer, rename or native moves',async()=>{
+ const calls=[],items=[
+  {id:'old',title:'较早会话',updatedAt:1,archived:false},
+  {id:'archive',title:'归档会话',updatedAt:4,archived:true},
+  {id:'new',title:'最新会话',updatedAt:9,workspaceTitle:'合成工作区',archived:false}
  ];
- const c=client({async rpc(method,payload){
-  calls.push({method,payload});
-  if(method==='list-listeners')return{ok:true,value:{items:clone(items),name}};
-  if(method==='action'&&payload.type==='rename-listeners'){name=payload.name;return{ok:true,value:{message:'名称已保存'}}}
-  throw Error('unexpected RPC');
- }});
- assert.ok(c.registrations.has('main')&&c.registrations.has('sidebar.panellist'));
+ const c=client({async rpc(method){calls.push(method);if(method==='list-listeners')return{ok:true,value:{items:clone(items),name:'以前保存的旧名称'}};throw Error('unexpected write')}});
  const ui=c.mount('main');
  try{
   await ui.flush();
   const rows=()=>nodes(ui.tree).filter(n=>n.props.className==='vox-listener-row');
   assert.deepEqual(rows().map(r=>r.props.key),['new','archive','old']);
-  assert.match(textOf(rows()[0]),/合成工作区/);
+  assert.equal(textOf(nodes(ui.tree).find(n=>n.type==='h1')),'小紫监听');assert.equal(nodes(ui.tree).filter(n=>n.type==='details'||n.type==='input').length,0);assert.equal(button(ui,'修改分区名称'),undefined);
   assert.equal(nodes(rows()[1]).find(n=>n.type==='button').props.disabled,true);
-  nodes(rows()[0]).find(n=>n.type==='button').props.onClick();
-  assert.deepEqual(c.opened,['new']);assert.equal(calls.filter(c=>c.method==='action').length,0);
-  const details=()=>nodes(ui.tree).find(n=>n.type==='details');
-  details().props.onToggle({currentTarget:{open:false}});await ui.flush();assert.equal(details().props.open,false);
-  details().props.onToggle({currentTarget:{open:true}});await ui.flush();assert.equal(details().props.open,true);
-  button(ui,'修改分区名称').props.onClick();await ui.flush();
-  byId(ui,'vox-listener-name').props.onChange({target:{value:'合成自定义监听'}});await ui.flush();
-  await button(ui,'保存名称').props.onClick();await ui.flush();
-  assert.deepEqual(calls.filter(c=>c.method==='action').map(c=>c.payload),[{type:'rename-listeners',name:'合成自定义监听'}]);
-  assert.match(textOf(ui.tree),/合成自定义监听/);
-  assert.equal(button(ui,'删除分区'),undefined);
+  nodes(rows()[0]).find(n=>n.type==='button').props.onClick();assert.deepEqual(c.opened,['new']);
+  items.shift();button(ui,'刷新监听列表').props.onClick();await ui.flush();assert.deepEqual(rows().map(r=>r.props.key),['new','archive']);
+  assert.deepEqual(calls,['list-listeners','list-listeners']);
  }finally{ui.unmount()}
- const reopened=c.mount('main');try{await reopened.flush();assert.match(textOf(reopened.tree),/合成自定义监听/)}finally{reopened.unmount()}
 });
 
 test('settings retains default and stale saved source rows, with effective-state reason and revocation',async()=>{
@@ -238,7 +191,7 @@ test('settings retains default and stale saved source rows, with effective-state
  const ui=c.mount('settings.section');
  try{
   await ui.flush();const drawer=()=>byId(ui,'vox-memory-history-drawer');
-  assert.match(textOf(drawer()),/默认同域监听/);assert.match(textOf(drawer()),/小紫默认/);
+  assert.match(textOf(drawer()),/默认检索来源/);assert.match(textOf(drawer()),/小紫默认/);
   assert.match(textOf(drawer()),/暂不可检索/);assert.match(textOf(drawer()),/原会话工作区已变化/);
   const stale=nodes(drawer()).find(n=>n.props.key==='stale-authorized');
   await nodes(stale).find(n=>n.type==='button'&&n.children.includes('撤销授权')).props.onClick();await ui.flush();
