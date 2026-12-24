@@ -48,16 +48,29 @@ export function apply(ctx){
    assert.equal(request.model,model);assert.equal(request.thinking.type,'disabled');assert.equal(request.tools,undefined);
    assert.equal(request.stream,true);assert.equal(request.messages.length,1);assert.equal(request.messages[0].role,'user');
    const data=JSON.parse(request.messages[0].content[0].text);
-   requests.push({thinking:request.thinking.type,onlyScopedData:data.every(r=>Object.keys(r).sort().join(',')==='id,kind,revision,text,validFrom'),hasSource:JSON.stringify(request.messages).includes('source.quote')});
+   requests.push({thinking:request.thinking.type,onlyScopedData:data.every(r=>Object.keys(r).sort().join(',')==='id,kind,revision,text,validFrom'),hasSource:JSON.stringify(request.messages).includes('source.quote'),aliases:data.every((r,i)=>r.id==='r'+(i+1))});
    arrived?.resolve();
    if(mode==='provider'){res.writeHead(429,{'content-type':'application/json'});res.end(JSON.stringify({type:'error',error:{type:'rate_limit_error',message:'SYNTHETIC_RAW_PROVIDER_SECRET'}}));return}
    res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'});res.flushHeaders();
    if(mode==='timeout'||mode==='cancel')return; // adapter idle watchdog / RPC abort own socket
    if(mode==='success'){
     await release.wait;
-    const get=t=>data.find(r=>r.text===t);
-    sse(res,{operations:[{op:'merge',keep:ref(get('我喜欢无糖茶')),remove:[ref(get('我偏好无糖茶'))]},{op:'merge',keep:ref(get('合成样本编号是ALPHA-100')),remove:[ref(get('合成样本编号是BETA-200'))]}],unresolved:[]});
+    const get=t=>data.filter(r=>r.text===t).map(ref);
+    const [a,a2]=get('合成项目编号是ALPHA-100'),[b,b2]=get('合成项目编号是BETA-200'),[c]=get('合成项目编号是GAMMA-300'),[qualified]=get('本次部署合成项目编号是GAMMA-300');
+    const [tea]=get('我喜欢无糖茶'),[preference]=get('我偏好无糖茶');
+    const conflict=refs=>({refs,reason:'SYNTHETIC_FREE_TEXT_CONFLICT'});
+    sse(res,{operations:[{op:'merge',keep:a2,remove:[a]},{op:'merge',keep:tea,remove:[preference]}],
+      unresolved:[conflict([a2,b,c,a2]),conflict([a,b2,c]),conflict([a,a2]),conflict([c,qualified])]});
+   }else if(mode==='unsafe-merge'){
+    const a=data.find(r=>r.text==='合成项目编号是ALPHA-100'),b=data.find(r=>r.text==='合成项目编号是BETA-200');
+    sse(res,{operations:[{op:'merge',keep:ref(a),remove:[ref(b)]}],unresolved:[]});
    }else if(mode==='bad')sse(res,'invalid plan: {}');
+   else if(mode==='nested')sse(res,{plan:{operations:[],unresolved:[]}});
+   else if(mode==='unknown')sse(res,{operations:[{op:'merge',keep:{id:'r999',revision:1},remove:[ref(data[0])]}],unresolved:[]});
+   else if(mode==='stale')sse(res,{operations:[],unresolved:[{refs:[ref(data[0]),{id:data[1].id,revision:data[1].revision+1}],reason:'old revision'}]});
+   else if(mode==='overlap')sse(res,{operations:[{op:'merge',keep:ref(data[0]),remove:[ref(data[1])]},{op:'merge',keep:ref(data[0]),remove:[ref(data[2])]}],unresolved:[]});
+   else if(mode==='evidence')sse(res,{operations:[{op:'correct',target:ref(data[0]),evidence:ref(data[1]),text:'SYNTHETIC_UNSUPPORTED_CONTENT'}],unresolved:[]});
+   else if(mode==='operation')sse(res,{operations:[{op:'write',path:'SYNTHETIC_DISALLOWED_PATH'}],unresolved:[]});
    else if(mode==='truncated')sse(res,{operations:[],unresolved:[]},'max_tokens');
    else sse(res,{operations:[],unresolved:[]});
   }catch(e){serverError=e;try{res.destroy()}catch{}}
@@ -74,10 +87,10 @@ export function apply(ctx){
   const legacy=await status(saved.legacy);assert.equal(legacy.phase,'unknown');assert.equal(legacy.code,'LEGACY_UNKNOWN');assert.equal(legacy.dispatch,'unknown');
   if(phase==='restart'){
    for(const [id,code] of saved.outcomes){const row=await status(id);assert.equal(row.code,code);assert.ok(['succeeded','failed','unknown','interrupted'].includes(row.phase))}
-   const was=await status(saved.success);assert.equal(was.changed,4);assert.equal(was.unresolved.length,1);
-   assert.equal((await ok('state')).records.length,4);
+   const was=await status(saved.success);assert.equal(was.changed,6);assert.equal(was.unresolved.length,2);
+   assert.equal((await ok('state')).records.length,5);
    const duplicate=await rpc('action',{type:'organize',manual:true,scope,provider,model,requestId:saved.success});assert.equal(duplicate.error.code,'ALREADY_REQUESTED');
-   return {passed:true,phase,ledgerSurvived:true,legacyStillUnknown:true,duplicateNoDispatch:calls===0,activeRecords:4};
+   return {passed:true,phase,ledgerSurvived:true,legacyStillUnknown:true,duplicateNoDispatch:calls===0,activeRecords:5};
   }
   // The same actual DeepSeek Messages adapter used by the account provider,
   // but with a synthetic route, synthetic auth and a loopback-only endpoint.
@@ -96,20 +109,27 @@ export function apply(ctx){
   };
   ctx.effect(()=>ctx.llm.registerAdapter([provider],adapter));
   assert.equal(ctx.agentDefaultModel.currentSelection().provider,provider);
-  for(const text of ['合成精确重复','合成精确重复','我喜欢无糖茶','我偏好无糖茶','合成样本编号是ALPHA-100','合成样本编号是BETA-200'])
+  for(const text of ['合成项目编号是ALPHA-100','合成项目编号是ALPHA-100','合成项目编号是BETA-200','合成项目编号是BETA-200','合成项目编号是GAMMA-300','本次部署合成项目编号是GAMMA-300','我喜欢无糖茶','我偏好无糖茶'])
    await ok('action',{type:'add',scope,kind:'fact',text});
   const payload=()=>({type:'organize',manual:true,scope,provider,model,requestId:randomUUID()});
   release=gate();arrived=gate();const p=payload(),run=rpc('action',p);
   await Promise.race([arrived.wait,run.then(r=>{throw Error('Request settled before reaching the local protocol peer: '+JSON.stringify(r)+'; synthetic adapter diagnostic: '+String(serverError?.code??'')+' '+String(serverError?.message??'')+' cause '+String(serverError?.cause?.message??''))}),sleep(8000).then(()=>{throw Error('No local protocol request arrived')})]);const active=await waitStatus(p.requestId,['calling']);assert.equal(active.dispatch,'attempted');
   const blocked=await rpc('action',payload());assert.equal(blocked.error.code,'ALREADY_REQUESTED');assert.equal(calls,1);release.resolve();
-  const done=await run;assert.ok(done.ok,JSON.stringify(done));assert.equal(done.value.changed,4);assert.equal(done.value.unresolved.length,1);assert.equal((await status(p.requestId)).phase,'succeeded');
-  const outcome=[[p.requestId,null]],before=JSON.stringify((await ok('state')).records);
-  for(const [next,expected] of [['bad','INVALID_PLAN'],['truncated','MAX_TOKENS'],['timeout','TIMEOUT'],['provider',null]]){
+  const done=await run;assert.ok(done.ok,JSON.stringify(done));assert.equal(done.value.changed,6);assert.equal(done.value.unresolved.length,2);assert.equal((await status(p.requestId)).phase,'succeeded');
+  const state=await ok('state'),activeIds=new Set(state.records.map(r=>r.id));assert.equal(activeIds.size,5);
+  assert.ok(done.value.unresolved.every(c=>c.ids.every(id=>activeIds.has(id)&&!/^r[0-9]+$/u.test(id))));
+  assert.equal(done.value.unresolved[0].ids.length,3);assert.equal(done.value.unresolved[1].ids.length,2);
+  assert.ok(state.inactive.length===3&&state.inactive.every(r=>r.revision===2));
+  const outcome=[[p.requestId,null]],before=JSON.stringify(state.records);
+  mode='unsafe-merge';const unsafe=payload(),unsafeAnswer=await rpc('action',unsafe);
+  assert.ok(unsafeAnswer.ok);assert.equal(unsafeAnswer.value.changed,0);assert.equal(unsafeAnswer.value.unresolved.length,1);
+  assert.equal(JSON.stringify((await ok('state')).records),before);outcome.push([unsafe.requestId,null]);
+  for(const [next,expected] of [['bad','JSON_PARSE'],['nested','PLAN_SHAPE'],['unknown','PLAN_REFERENCE'],['stale','PLAN_REFERENCE'],['overlap','PLAN_OVERLAP'],['evidence','PLAN_EVIDENCE'],['operation','PLAN_OPERATION'],['truncated','MAX_TOKENS'],['timeout','TIMEOUT'],['provider','RATE_LIMITED']]){
    mode=next;const request=payload(),count=calls;
    const result=await rpc('action',request);assert.equal(result.ok,false,JSON.stringify(result));assert.equal(calls,count+1);
    const durable=await status(request.requestId);assert.equal(durable.phase,'failed');
    if(expected)assert.equal(durable.code,expected);
-   assert.equal(durable.code,result.error.code);assert.doesNotMatch(JSON.stringify(durable),/SYNTHETIC_RAW_PROVIDER_SECRET|SYNTHETIC_REASONING_NOT_JSON/);
+   assert.equal(durable.code,result.error.code);assert.doesNotMatch(JSON.stringify(durable),/SYNTHETIC_RAW_PROVIDER_SECRET|SYNTHETIC_REASONING_NOT_JSON|SYNTHETIC_UNSUPPORTED_CONTENT|SYNTHETIC_DISALLOWED_PATH/);
    outcome.push([request.requestId,durable.code]);
    assert.equal(JSON.stringify((await ok('state')).records),before);
   }
@@ -119,9 +139,9 @@ export function apply(ctx){
   outcome.push([cancelled.requestId,cancellation.code]);
   assert.equal(JSON.stringify((await ok('state')).records),before);
   const duplicate=await rpc('action',p);assert.equal(duplicate.error.code,'ALREADY_REQUESTED');
-  assert.equal(calls,6);assert.ok(requests.every(r=>r.onlyScopedData&&!r.hasSource&&r.thinking==='disabled'));if(serverError instanceof assert.AssertionError)throw serverError;
+  assert.equal(calls,13);assert.ok(requests.every(r=>r.onlyScopedData&&r.aliases&&!r.hasSource&&r.thinking==='disabled'));if(serverError instanceof assert.AssertionError)throw serverError;
   writeFileSync(metadata,JSON.stringify({...saved,success:p.requestId,outcomes:outcome}));
-  return {passed:true,phase,realAdapter:'RC.5 DeepSeek Messages',localHttpPosts:calls,thinkingDisabled:true,fencedJsonAccepted:true,changed:4,unresolved:1,activeRecords:4,badAndTruncatedRejected:true,idleTimeoutAndRpcCancel:true,providerFailureCode:outcome.at(-2)[1],duplicateBlocked:true,rawProviderContentNotStored:true};
+  return {passed:true,phase,realAdapter:'RC.5 DeepSeek Messages',localHttpPosts:calls,thinkingDisabled:true,fencedJsonAccepted:true,changed:6,unresolved:2,activeRecords:5,mixedConflictRepresentativeMapped:true,shortSnapshotAliases:true,unsafeMergeKeptUnresolved:true,preciseValidationDiagnostics:true,badAndTruncatedRejected:true,idleTimeoutAndRpcCancel:true,providerFailureCode:outcome.at(-2)[1],duplicateBlocked:true,rawProviderContentNotStored:true};
  }
  const timer=setTimeout(async()=>{try{writeFileSync(join(home,phase+'.json'),JSON.stringify(await run()))}catch(e){writeFileSync(join(home,phase+'.json'),JSON.stringify({error:String(e.stack??e)}))}finally{server.closeAllConnections();server.close()}},950);
  ctx.effect(()=>()=>clearTimeout(timer));

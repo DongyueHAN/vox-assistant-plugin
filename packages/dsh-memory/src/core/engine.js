@@ -535,7 +535,7 @@ export function createMemoryEngine({
       const revisions=new Map(current.map(r=>[r.id,r.revision]));
       if(snapshot.length!==current.length||snapshot.some(r=>r.scope!==scope||revisions.get(r.id)!==r.revision))
         fail('STALE_SNAPSHOT','Memory changed during organization. No changes made.');
-      const {rows,unresolved,changed}=planBatch(current,plan,now());
+      const {rows,unresolved,changed}=planBatch(current,plan,now(),{referenceSnapshot:snapshot});
       let receipt;
       if(requestId!==undefined){
         const prior=organizationRun(requestId);
