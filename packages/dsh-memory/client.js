@@ -113,6 +113,9 @@ window.__ModuleLoader__.load({
       return phaseOrder.indexOf(next.phase)>=phaseOrder.indexOf(previous.phase)?next:previous;
     }
 
+    const chatToolNames=['vox_memory_search','vox_history_search'];
+    const chatToolsLabels={disabled:'未开启',enabled:'已配置',partial:'部分已配置',pending:'变更待确认', 'needs-recovery':'需要恢复 / 核对',unavailable:'当前宿主不可用'};
+    function relevantChatTools(values){return Array.isArray(values)?chatToolNames.filter(name=>values.includes(name)):[]}
     function MemorySettings({callHost,subscribe,stamp}) {
       const [state, setState] = useState(null);
       const [loading, setLoading] = useState(true);
@@ -141,7 +144,57 @@ window.__ModuleLoader__.load({
       const [instructionText, setInstructionText] = useState('');
       const [wipeText, setWipeText] = useState('');
       const [historyOpen,setHistoryOpen]=useState(true),[recordsOpen,setRecordsOpen]=useState(true);
+      const [chatTools,setChatTools]=useState(null),[chatToolsLoading,setChatToolsLoading]=useState(true);
+      const [chatToolsFeedback,setChatToolsFeedback]=useState(null),[chatToolsReadError,setChatToolsReadError]=useState('');
+      const [chatToolsReview,setChatToolsReview]=useState(null),[chatToolsBusy,setChatToolsBusy]=useState(false);
+      const [chatToolsReload,setChatToolsReload]=useState(0),chatToolsFlight=useRef(null),chatToolsConsent=useRef(null);
       useEffect(()=>subscribe?.(()=>setReload(v=>v+1)),[subscribe]);
+
+      useEffect(()=>{
+        const controller=new AbortController();let live=true;
+        setChatToolsLoading(true);setChatToolsReadError('');
+        callHost('chat-tools-status',null,controller.signal).then(result=>{
+          if(!live)return;
+          if(result?.ok&&result.value){setChatTools(result.value)}
+          else{setChatTools(null);setChatToolsReadError('无法读取原生对话模式配置，请核对当前宿主支持情况。')}
+          // A refreshed revision invalidates a previous approval, even if no
+          // action has been attempted by this view.
+          if(chatToolsConsent.current&&result?.value?.revision!==chatToolsConsent.current.revision){
+            chatToolsConsent.current=null;setChatToolsReview(null);
+          }
+        }).catch(()=>{
+          if(live){setChatTools(null);setChatToolsReadError('读取配置连接中断，请刷新核对。');chatToolsConsent.current=null;setChatToolsReview(null);}
+        }).finally(()=>{if(live)setChatToolsLoading(false)});
+        return()=>{live=false;controller.abort()};
+      },[callHost,reload,chatToolsReload]);
+
+      function cancelChatToolsReview(){chatToolsConsent.current=null;setChatToolsReview(null)}
+      function reviewChatTools(enabled){
+        if(chatToolsFlight.current||chatToolsLoading||!chatTools?.available||typeof chatTools.revision!=='string'||
+          relevantChatTools(chatTools.uncertain).length||!(enabled?chatTools.canEnable:chatTools.canRestore))return;
+        const allowed=relevantChatTools(chatTools.allowed),owned=relevantChatTools(chatTools.owned);
+        const names=enabled?chatToolNames.filter(name=>!allowed.includes(name)):owned.filter(name=>allowed.includes(name));
+        const review={enabled,revision:chatTools.revision,names};
+        chatToolsConsent.current=review;setChatToolsReview(review);setChatToolsFeedback(null);
+      }
+      async function configureChatTools(){
+        const review=chatToolsConsent.current;
+        if(chatToolsFlight.current||!review||chatToolsLoading||chatTools?.revision!==review.revision||
+           !chatTools?.available||relevantChatTools(chatTools.uncertain).length||!(review.enabled?chatTools.canEnable:chatTools.canRestore))return;
+        chatToolsFlight.current=review;cancelChatToolsReview();setChatToolsBusy(true);setChatToolsFeedback(null);
+        try{
+          const result=await callHost('action',{type:'configure-chat-tools',enabled:review.enabled,expectedRevision:review.revision,confirm:true});
+          if(!result?.ok){
+            setChatToolsFeedback({error:true,text:'配置未获成功确认；可能已有其他变更或需恢复。请核对刷新后的状态，再决定是否重新确认。不会自动重试。'});
+          }else{
+            setChatToolsFeedback({error:false,text:'宿主已受理配置操作；请核对下方刷新后的真实配置。需要重新创建原生 Agent 或重启宿主后再验证工具。'});
+          }
+        }catch{
+          setChatToolsFeedback({error:true,text:'配置请求连接中断；不能据此判断是否已写入。请核对刷新后的状态。不会自动重试。'});
+        }finally{
+          chatToolsFlight.current=null;setChatToolsBusy(false);setChatToolsReload(v=>v+1);
+        }
+      }
 
       useEffect(() => {
         const controller = new AbortController();
@@ -515,6 +568,34 @@ window.__ModuleLoader__.load({
             preview
               ? h('pre', {className: 'vox-memory-preview'}, preview)
               : h('p', {className: 'vox-memory-help'}, '这个作用域目前不会向模型加入任何记忆。'))),
+        h('section',{id:'vox-memory-chat-tools',className:'vox-memory-card'},
+          h('h2',null,'让原生对话模式支持小紫检索'),
+          h('p',null,'这是当前 DSH 配置的持久修改，不是个人或工作区记忆作用域的设置。仅补充原生对话模式的小紫直接检索工具名单，不会开启任何会话的使用小紫或监听授权，也不会替换原生模式或放宽其他权限。'),
+          h('p',{className:'vox-memory-help'},'配置变更后需要重新创建原生 Agent 或重启 DSH，再核实工具可用性；当前已有 Agent 不保证立即更新。真正读取仍受本会话使用小紫、来源授权及作用域约束。'),
+          h('p',{role:'status'},chatToolsLoading?'正在核对当前 DSH 配置…':chatToolsLabels[chatTools?.state]??'状态待核实'),
+          chatTools?.profile?h('p',{className:'vox-memory-help'},'配置范围：'+chatTools.profile):null,
+          chatTools?.available?h('div',null,
+            h('p',null,'已允许的小紫检索工具：'+(relevantChatTools(chatTools.allowed).join('、')||'无')),
+            h('p',null,(['pending','needs-recovery'].includes(chatTools.state)?'非插件管理项（保留；状态待核对）：':'原先已允许（保留）：')+(relevantChatTools(chatTools.allowed).filter(name=>!relevantChatTools(chatTools.owned).includes(name)&&!relevantChatTools(chatTools.uncertain).includes(name)).join('、')||'无')),
+            h('p',null,'插件管理的新增项：'+(relevantChatTools(chatTools.owned).filter(name=>!relevantChatTools(chatTools.uncertain).includes(name)).join('、')||'无')),
+            h('p',{className:'vox-memory-help'},'尚缺：'+(chatToolNames.filter(name=>!relevantChatTools(chatTools.allowed).includes(name)).join('、')||'无'))):null,
+          relevantChatTools(chatTools?.uncertain).length?h('p',{className:'vox-memory-alert',role:'alert'},'待核对的工具名：'+relevantChatTools(chatTools.uncertain).join('、')+'；尚未确认归属，当前不能安全自动恢复，请刷新或在原生配置中核对。'):null,
+          chatTools?.state==='pending'||chatTools?.state==='needs-recovery'?h('p',{className:'vox-memory-alert',role:'alert'},'配置尚有待核对或恢复的变更；请查看当前状态及允许的操作。不会自动重试修改。'):null,
+          chatTools?.reason?h('p',{className:'vox-memory-help'},chatTools.reason):null,
+          chatTools?.restartRequired===true?h('p',{className:'vox-memory-notice'},'需要重启宿主或新建原生 Agent 才能验证变更生效。'):null,
+          chatToolsReadError?h('p',{className:'vox-memory-alert',role:'alert'},chatToolsReadError):null,
+          chatToolsFeedback?h('p',{className:chatToolsFeedback.error?'vox-memory-alert':'vox-memory-notice',role:chatToolsFeedback.error?'alert':'status'},chatToolsFeedback.text):null,
+          chatToolsReview?h('div',{className:'vox-memory-notice'},
+            h('p',null,chatToolsReview.enabled?'确认仅新增以下工具到当前 DSH 原生对话模式：':'确认仅移除本插件管理的以下已允许工具：'),
+            h('p',{className:'vox-memory-mono'},chatToolsReview.names.join('、')||'无（仅核对或恢复插件管理状态，不改变其他工具）'),
+            h('p',{className:'vox-memory-help'},'保留原先已有的工具权限和聊天记录、记忆、监听授权。此操作会持久保存到当前 DSH 配置。'),
+            h('div',{className:'vox-memory-row'},
+              h('button',{type:'button',className:'vox-memory-btn vox-memory-btn-primary',disabled:chatToolsLoading||chatToolsBusy||disabled||chatTools?.revision!==chatToolsReview.revision,onClick:configureChatTools},chatToolsReview.enabled?'确认开启检索支持':'确认恢复原配置'),
+              h('button',{type:'button',className:'vox-memory-btn',disabled:chatToolsBusy,onClick:cancelChatToolsReview},'取消'))):
+            h('div',{className:'vox-memory-row'},
+              h('button',{type:'button',className:'vox-memory-btn',disabled:chatToolsLoading||chatToolsBusy||disabled||!chatTools?.available||!!relevantChatTools(chatTools.uncertain).length||!chatTools?.canEnable,onClick:()=>reviewChatTools(true)},'开启原生对话检索支持'),
+              h('button',{type:'button',className:'vox-memory-btn',disabled:chatToolsLoading||chatToolsBusy||disabled||!chatTools?.available||!!relevantChatTools(chatTools.uncertain).length||!chatTools?.canRestore,onClick:()=>reviewChatTools(false)},'恢复原配置'),
+              h('button',{type:'button',className:'vox-memory-btn',disabled:chatToolsLoading||chatToolsBusy,onClick:()=>{cancelChatToolsReview();setChatToolsReload(v=>v+1)}},chatToolsBusy?'配置处理中…':'刷新检索配置'))),
         h('section',{className:'vox-memory-card'},
           h('h2',null,'手动整理记忆'),h('p',null,'仅整理当前作用域的事实和偏好，不读取聊天记录。不会自动整理。'),
           review?h('div',{className:'vox-memory-notice'},h('p',null,'将把 '+records.filter(r=>r.kind!=='instruction').length+' 条有效事实和偏好发送给 '+(state.model?.provider??'')+' / '+(state.model?.model??'')+'。若为云模型，文本会离开本机。仅调用一次，校验后执行。'),
@@ -720,6 +801,13 @@ window.__ModuleLoader__.load({
       const receiverAllowed=cleanScopes(receiver.allowedScopes);
       const receiverOn=receiver.enabled===true||receiver.storedEnabled===true;
       const selectedReceiver=receiverOn?receiver.scope:receiverAllowed.includes(receiverChoice)?receiverChoice:receiverAllowed.includes(receiver.scope)?receiver.scope:receiverAllowed[0];
+      const receiverMounted=receiver.enabled===true&&receiver.active!==false;
+      const search=receiver.search;
+      const searchKnown=search?.known===true;
+      const missingSearch=searchKnown?[search.memory!==true?'记忆检索':null,search.history!==true?'历史检索':null].filter(Boolean):[];
+      const searchStatus=!receiverMounted?null:!searchKnown?'暂无法确认当前模式的直接检索工具权限；记忆上下文和自动学习仍开启。':
+        missingSearch.length?'当前模式不可直接使用'+missingSearch.join('、')+'工具；记忆上下文和自动学习仍开启。'+
+          (search.program===true?'宿主允许程序工具，可能通过程序接口提供检索，仍受原生权限约束。':''):null;
       const blocked=loading||busy!=='';
       const sourceWritable=!!selectedSource&&(sourceOn||sourceAllowed.includes(selectedSource))&&snapshot.canToggleSource===true;
       const receiverWritable=!!selectedReceiver&&snapshot.canToggleReceiver===true&&(receiverOn||(!running&&receiverAllowed.includes(selectedReceiver)));
@@ -737,8 +825,9 @@ window.__ModuleLoader__.load({
           !receiverOn&&receiverAllowed.length>1?h('select',{'aria-label':'本会话使用小紫的作用域',value:selectedReceiver,disabled:blocked||!receiverWritable,onChange:e=>setReceiverChoice(e.target.value)},
             ...receiverAllowed.map(s=>h('option',{key:s,value:s},scopeLabel(s)))):selectedReceiver?h('span',{className:'vox-session-status'},scopeLabel(selectedReceiver)):null,
           h('button',{type:'button',role:'switch','aria-label':'在本会话使用小紫','aria-checked':receiverOn,
-            title:'独立开启本会话的小紫记忆上下文、工具和学习。原生模式与权限保持不变。'+(selectedReceiver?' · '+scopeLabel(selectedReceiver):''),
-            disabled:blocked||!receiverWritable,onClick:()=>change('set-receiver',selectedReceiver,!receiverOn)},'使用小紫 '+(receiverOn?(receiver.enabled!==true||receiver.active===false?'已开/未挂载':'开'):'关'))),
+            title:'独立开启本会话的小紫记忆上下文与自动学习。检索工具是否可用取决于原生模式及权限；不改变监听授权。'+(selectedReceiver?' · '+scopeLabel(selectedReceiver):'')+(searchStatus?' · '+searchStatus:''),
+            disabled:blocked||!receiverWritable,onClick:()=>change('set-receiver',selectedReceiver,!receiverOn)},'使用小紫 '+(receiverOn?(!receiverMounted?'已开/未挂载':searchKnown&&missingSearch.length?'开/检索受限':!searchKnown?'开/检索待确认':'开'):'关'))),
+        searchStatus?h('span',{className:'vox-session-status'},searchStatus+'监听授权独立生效。'):null,
         enabledScopes.length>1?h('span',{className:'vox-session-status'},'监听已保存：'+enabledScopes.map(scopeLabel).join('、')+'（只切换所选范围）'):null,
         snapshot.reason?h('span',{className:'vox-session-status'},snapshot.reason):running&&!receiverOn?h('span',{className:'vox-session-status'},'正在运行，结束后可开启使用小紫。'):null,
         loading||busy?h('span',{className:'vox-session-status',role:'status'},'同步中…'):null,

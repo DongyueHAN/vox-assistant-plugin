@@ -33,14 +33,22 @@ function stop(child){
 try{
  sync(['--profile','voxproof','--from-default-profile','web','--dump-config']);
  sync(['plugin','--profile','voxproof','add','link:'+join(root,'packages','dsh-memory'),'--offline']);
- const patch=join(home,'ui-proof.patch.yml');
- writeFileSync(patch,[
+ // Production ConfigEditor intentionally refuses argv overlays. Preserve the
+ // official local link install and append synthetic fixture rows to this
+ // disposable profile's native patch sequence, not the shared HOME layer.
+ const patch=join(home,'profiles','voxproof','cordis.patch.yml');
+ const original=readFileSync(patch,'utf8').replace(/^\uFEFF/u,'');
+ const meaningful=original.split(/\r?\n/u).filter(line=>line.trim()&&!line.trim().startsWith('#'));
+ const empty=meaningful.length===0||meaningful.length===1&&/^\s*\[\s*\]\s*(?:#.*)?$/u.test(meaningful[0]);
+ if(!empty)assert.match(meaningful[0],/^-\s/u,'official link patch is expected to be a YAML sequence');
+ const baseRows=empty?original.split(/\r?\n/u).filter(line=>!line.trim()||line.trim().startsWith('#')).join('\n').trimEnd():original.trimEnd();
+ writeFileSync(patch,(baseRows?baseRows+'\n':'')+[
   '- insert:', '    - id: vox-ui-proof','      name: '+JSON.stringify(new URL('./rc5-memory-fixture.mjs',import.meta.url).href),
   '    - id: preset-vox-memory-proof',"      name: '@deepseek-ai/dsh-agent-preset'",'      config:','        id: vox-companion','        name: Xiaozi','        plugins: []',
   '- id: agent-default-model','  config:','    provider: vox-proof','    model: mock','',
  ].join('\n'));
  const socket=createServer();await new Promise(ok=>socket.listen(0,'127.0.0.1',ok));const port=socket.address().port;await new Promise(ok=>socket.close(ok));
- host=spawn(exe,['--expose-internals',cli,'--profile','voxproof','--patch',patch,'--host','127.0.0.1','--port',String(port),'--no-open'],{cwd:home,env:{...env,VOX_PROOF_PORT:String(port)},windowsHide:true,stdio:['ignore','pipe','pipe']});
+ host=spawn(exe,['--expose-internals',cli,'--profile','voxproof','--host','127.0.0.1','--port',String(port),'--no-open'],{cwd:home,env:{...env,VOX_PROOF_PORT:String(port)},windowsHide:true,stdio:['ignore','pipe','pipe']});
  for(const io of [host.stdout,host.stderr])io.on('data',b=>{
   hostLogs=(hostLogs+b.toString()).slice(-16000);
   const match=hostLogs.match(/dsh web:\s+(http:\/\/127\.0\.0\.1:\d+\/[^\s]+)/u);
@@ -172,6 +180,40 @@ try{
   await click(nav,'Vox Memory settings again');
   await find('document.getElementById("vox-memory-history-drawer")','memory settings loaded');
  }
+ // Real pointer-driven plugin Setup/Restore. The effective status is read
+ // through the actual authenticated owner RPC; the only file read is our
+ // synthetic profile's own persisted patch, never daily configuration.
+ const setup='document.getElementById("vox-memory-chat-tools")';
+ const setupButton=label=>exact('#vox-memory-chat-tools button',label);
+ const setupText=text=>setup+'?.innerText.includes('+JSON.stringify(text)+')';
+ const toolNames=['vox_memory_search','vox_history_search'];
+ const persistedTools=()=>toolNames.filter(name=>new RegExp('\\b'+name+'\\b','u').test(readFileSync(patch,'utf8')));
+ const initialPatch=readFileSync(patch,'utf8');
+ assert.deepEqual(persistedTools(),[],'synthetic native baseline has no Vox tool patch');
+ await find(setupText('未开启'),'actual profile chat tools initially off');
+ await find(setup+'?.querySelector("button")?.disabled===false','native configuration action available');
+ await click(setupButton('开启原生对话检索支持'),'review exact native tool additions');
+ await find(setupText('确认仅新增以下工具到当前 DSH 原生对话模式'),'explicit setup review displayed');
+ await click(setupButton('取消'),'cancel setup review');
+ await find('!('+setupButton('确认开启检索支持')+')','setup review cancelled');
+ assert.equal(readFileSync(patch,'utf8'),initialPatch,'cancelled review must not persist any change');
+ await click(setupButton('开启原生对话检索支持'),'review setup again');
+ await click(setupButton('确认开启检索支持'),'confirm native chat tool configuration');
+ await find(setupText('已配置')+'&&'+setupText('插件管理的新增项：vox_memory_search、vox_history_search'),'owner RPC verified both configured and owned',45000);
+ assert.deepEqual(persistedTools(),toolNames,'temporary native patch actually includes both tools');
+ await find(setupText('需要重启宿主或新建原生 Agent'),'actual restart warning displayed');
+ await click(setupButton('刷新检索配置'),'refresh configured native tools');
+ await find(setupText('已配置')+'&&'+setupText('插件管理的新增项：vox_memory_search、vox_history_search'),'actual status survives refresh');
+ await closeSettings();await reopenSettings();
+ await find(setupText('已配置')+'&&'+setupText('插件管理的新增项：vox_memory_search、vox_history_search'),'actual durable setup status after reopen');
+ await click(setupButton('恢复原配置'),'review native restore');
+ await find(setupText('确认仅移除本插件管理的以下已允许工具'),'explicit restore review');
+ await click(setupButton('确认恢复原配置'),'confirm restore owned tool additions');
+ await find(setupText('未开启')+'&&'+setupText('插件管理的新增项：无'),'actual owner RPC verifies restored initial config',45000);
+ assert.deepEqual(persistedTools(),[],'temporary native patch removed both exactly owned tool names');
+ await click(setupButton('刷新检索配置'),'refresh restored configuration');
+ await find(setupText('未开启')+'&&'+setupText('插件管理的新增项：无'),'restored status durable on refresh');
+ console.log('actual isolated owner ConfigEditor setup, cancel, refresh, reopen and restore verified');
  assert.ok(proof.workspaceId&&proof.sessionId,'native workspace fixture required');
  await closeSettings();
  const nativeRow='document.querySelector('+JSON.stringify('[data-row-key="session:'+proof.sessionId+'"]')+')';
@@ -229,7 +271,7 @@ try{
  await switchState(bs,false,'blank native session hero source default off');await switchState(br,false,'blank native session hero receiver default off');
  await click(bs,'hero source on');await switchState(bs,true,'hero source saved');await switchState(br,false,'hero source-only preserves receiver off');
  await click(bs,'hero source off');await switchState(bs,false,'hero source revocation saved');
- console.log(JSON.stringify({passed:true,actualRC5WebSettings:true,realBrowser:'isolated headless Edge',twoRecords:true,wide,narrow,actualOwnerRpcRevisionHistory:true,historyAndRecordsDrawers:true,headerAndHeroControls:true,independentPermissions:true,sameSettingsGrant:true,virtualPanelRenameCollapseOpen:true,nativeWorkspaceMembershipPreserved:true}));
+ console.log(JSON.stringify({passed:true,actualRC5WebSettings:true,realBrowser:'isolated headless Edge',twoRecords:true,wide,narrow,actualOwnerRpcRevisionHistory:true,historyAndRecordsDrawers:true,headerAndHeroControls:true,independentPermissions:true,sameSettingsGrant:true,virtualPanelRenameCollapseOpen:true,nativeWorkspaceMembershipPreserved:true,actualChatToolsOwnerSetupRestore:true,setupCancelNoProfileWrite:true,persistedToolNamesVerified:true,setupRefreshReopen:true,noLaunchPatch:true}));
 }catch(error){
  primaryFailure=Error(scrub(error.stack??error)+'\nIsolated host log: '+scrub(hostLogs));
  console.error(primaryFailure.message);

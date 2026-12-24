@@ -22,7 +22,7 @@ function publicState(engine,grants=[]) {
     const previews = {};
     for (const scope of scopes) previews[scope] = engine.promptForScopeSync(scope).text;
     return {
-      schemaVersion: 4,
+      schemaVersion: 5,
       inactive:allRecords.filter(r=>r.state!=='active'),
       scopes,
       records: records.map((record) => JSON.parse(JSON.stringify(record))),
@@ -73,7 +73,7 @@ function listenerName(value){
  * an authenticated owner peer; the settings page is not a trust boundary.
  */
 export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sessionCatalog,
-  sessionControls,setSource,setReceiver,listListeners,renameListeners,effectiveGrants}) {
+  sessionControls,setSource,setReceiver,listListeners,renameListeners,effectiveGrants,chatTools}) {
   const grants=()=>historyAccess?.list()??[];
   const state=()=>publicState(engine,grants());
   async function ownerState(signal){
@@ -131,6 +131,15 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sess
       throw new MemoryError('INVALID_INPUT', 'action payload must be an object');
     }
     const type = payload.type;
+    if(type==='configure-chat-tools'){
+      if(!chatTools)throw new MemoryError('UNAVAILABLE','原生对话检索配置服务不可用。');
+      if(payload.confirm!==true)throw new MemoryError('CONFIRMATION_REQUIRED','请在核对当前原生对话工具配置后明确确认本次修改。');
+      const enabled=requireEnabled(payload.enabled);
+      const expectedRevision=payload.expectedRevision;
+      if(typeof expectedRevision!=='string'||!/^[0-9a-f]{64}$/u.test(expectedRevision))
+        throw new MemoryError('REVISION_REQUIRED','请刷新检索配置并确认最新版本。');
+      return chatTools.change({enabled,expectedRevision},signal);
+    }
     if(type==='set-source'){
       if(!setSource)throw new MemoryError('UNAVAILABLE','会话历史授权服务不可用。');
       const id=requireSessionId(payload.sessionId),scope=explicitScope(payload.scope),enabled=requireEnabled(payload.enabled);
@@ -231,6 +240,10 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sess
     }
     try {
       if (endpoint === 'state') return {ok:true,value:await ownerState(signal)};
+      if(endpoint==='chat-tools-status'){
+        if(!chatTools)throw new MemoryError('UNAVAILABLE','原生对话检索配置服务不可用。');
+        return {ok:true,value:await chatTools.status(signal)};
+      }
       if(endpoint==='session-controls'){
         if(!sessionControls)throw new MemoryError('UNAVAILABLE','会话控制状态不可用。');
         return {ok:true,value:await sessionControls(requireSessionId(payload?.sessionId),signal)};

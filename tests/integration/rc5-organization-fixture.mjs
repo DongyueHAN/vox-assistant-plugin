@@ -77,7 +77,7 @@ export function apply(ctx){
  });
  async function run(){
   if(phase==='seed-v2'){
-   const {runs,maintenance,grants,receivers,listenerprefs,...rest}=memoryDomainSpec.tables;
+   const {runs,maintenance,grants,receivers,listenerprefs,chattoolconfig,...rest}=memoryDomainSpec.tables;
    // Actual v2 domain: no independent receiver/preferences tables and only
    // the original five fields on history grants (no v4 mode or enable flag).
    const oldGrant=grants.valueSchema.pick({scope:true,sourceId:true,workspace:true,cwd:true,grantedAt:true}).strict();

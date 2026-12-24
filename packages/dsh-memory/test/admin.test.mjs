@@ -105,6 +105,33 @@ test('a non-owner cannot mutate even with a valid candidate id', async () => {
   assert.equal((await engine.listCandidates()).find((item) => item.id === candidate.id).state, 'pending');
 });
 
+test('Chat root configuration requires owner, explicit confirmation and current revision; memory wipe preserves ownership',async()=>{
+  const {engine,tables}=await setup(),calls=[];
+  const revision='a'.repeat(64);
+  const status={available:true,enabled:false,revision,owned:[],allowed:[],state:'disabled',canEnable:true,canRestore:false};
+  const chatTools={
+    status(s){calls.push(['status',s]);return status;},
+    change(input,s){calls.push(['change',input,s]);return {...status,enabled:input.enabled,message:'合成确认'};},
+  };
+  const handle=createMemoryAdmin({engine,chatTools});
+  const payload={type:'configure-chat-tools',enabled:true,expectedRevision:revision,confirm:true};
+  assert.equal((await handle('chat-tools-status',{},signal,operator)).error.code,'FORBIDDEN');
+  assert.equal((await handle('action',payload,signal,operator)).error.code,'FORBIDDEN');
+  assert.equal((await handle('action',{...payload,confirm:false},signal,owner)).error.code,'CONFIRMATION_REQUIRED');
+  assert.equal((await handle('action',{...payload,expectedRevision:'bad'},signal,owner)).error.code,'REVISION_REQUIRED');
+  assert.equal((await handle('action',{...payload,enabled:'true'},signal,owner)).error.code,'INVALID_INPUT');
+  assert.deepEqual(calls,[]);
+  assert.deepEqual((await handle('chat-tools-status',{},signal,owner)).value,status);
+  assert.equal((await handle('action',payload,signal,owner)).ok,true);
+  assert.deepEqual(calls,[['status',signal],['change',{enabled:true,expectedRevision:revision},signal]]);
+  const receipt={owned:['vox_memory_search']};
+  await tables.chattoolconfig.put('current',receipt);
+  await engine.remember({scope:PERSONAL_SCOPE,text:'合成待删除记录',source:source()});
+  assert.equal((await handle('action',{type:'wipe',scope:PERSONAL_SCOPE,confirmText:'DELETE'},signal,owner)).ok,true);
+  assert.deepEqual(tables.chattoolconfig.get('current'),receipt);
+  assert.equal((await engine.list()).length,0);
+});
+
 test('owner-only session controls validate each independently and old grants share the same callback',async()=>{
   const {engine}=await setup(),calls=[];
   const workspace=workspaceScope('A 组');
@@ -175,7 +202,7 @@ test('owner state merges metadata-derived defaults and legacy grants without res
   const state=await handle('state',null,signal,owner);
   assert.equal(state.ok,true);
   assert.equal(reads,1);
-  assert.equal(state.value.schemaVersion,4);
+  assert.equal(state.value.schemaVersion,5);
   assert.equal(state.value.grantsMetadataUnavailable,false);
   assert.deepEqual(state.value.grants,[old,stale,implicit]);
   assert.deepEqual(state.value.grantAvailability.map(g=>[g.sourceId,g.effective]),[['old',true],['stale',false],['xiaozi',true]]);

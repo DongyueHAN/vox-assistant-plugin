@@ -13,6 +13,7 @@ import {createOrganizer} from './src/dsh/maintenance.js';
 import {memoryDomainSpec} from './src/dsh/schema.js';
 import {buildScopedMemoryTools} from './src/dsh/tools.js';
 import {MEMORY_RPC_CHANNEL, createMemoryAdmin} from './src/dsh/admin.js';
+import {createChatToolsConfig} from './src/dsh/chat-tools-config.js';
 
 export const inject = ['storageDomain', 'systemPrompt', 'tools', 'agents'];
 
@@ -68,6 +69,10 @@ export async function apply(root, rawConfig = {}) {
   await engine.recover().catch(()=>root.logger?.warn?.('[vox-memory] Maintenance checkpoint pending; private writes remain blocked until recovery.'));
   const organizer=createOrganizer({engine,runs:domain.table('runs'),route:()=>root.get?.('agentDefaultModel')?.currentSelection(),llm:()=>root.get?.('llm')});
   await organizer.recover();
+  const chatTools=createChatToolsConfig({
+    configEditor:()=>root.get?.('configEditor'),profileContext:()=>root.get?.('profileContext'),
+    agentPresets:()=>root.get?.('agentPresets'),metadata:domain.table('chattoolconfig'),
+  });
   const attachments = new Map();
   const eventChains = new Map();
   const pendingBindings=new WeakMap();
@@ -110,6 +115,18 @@ export async function apply(root, rawConfig = {}) {
   const liveOwnerSession=agent=>!disposed&&!!agent&&root.agents.get(String(agent.id))===agent&&receiverHeaderAllowed(agent.session?.header);
   const eligible=agent=>liveOwnerSession(agent)&&!receiverMutations.has(String(agent.id))&&
     !archived(String(agent.id))&&roleOf(String(agent.id),presetOf(agent)).enabled&&hasScope(String(agent.id),roleOf(String(agent.id),presetOf(agent)).scope);
+
+  // Ask the selected host root, not our own registration list. For example,
+  // RC.5's shipped chat root permits only web_search/web_fetch. PTC may expose
+  // program bindings rather than direct tools: never override either root.
+  function nativeSearchAccess(agent,toolStep){
+    try {
+      const declarations=toolStep?.agent===agent?toolStep.declarations:agent.ctx?.tools?.getAll?.(agent);
+      if(!Array.isArray(declarations))return {known:false,memory:false,history:false,program:false};
+      const names=new Set(declarations.map(tool=>tool.name));
+      return {known:true,memory:names.has('vox_memory_search'),history:names.has('vox_history_search'),program:names.has('run_code')};
+    }catch{return {known:false,memory:false,history:false,program:false};}
+  }
 
   function hasScope(sessionId,scope){
     if(scope===PERSONAL_SCOPE)return true;
@@ -206,7 +223,7 @@ export async function apply(root, rawConfig = {}) {
           await receiverSettings.put(sessionId,receiverRecord(false,chosen,agent,true));
           throw new MemoryError('SESSION_BUSY','启用期间会话开始运行或状态变化，已保持关闭，请稍后重新启用。');
         }
-        return {message:'已启用本会话的小紫长期记忆、工具和后续自动学习；原生会话模式不变。'};
+        return {message:'已启用本会话的小紫长期记忆上下文和后续自动学习；检索工具以宿主当前模式的实际可用性为准，原生模式不变。'};
       }
       const hadPrivate=!!prior?.everEnabled||!!(agent&&roleOf(sessionId,presetOf(agent)).enabled)||!!(bound&&bound.source==='preset');
       await receiverSettings.put(sessionId,receiverRecord(false,chosen,agent,hadPrivate));
@@ -261,9 +278,11 @@ export async function apply(root, rawConfig = {}) {
     const receiverAllowed=binding&&(!row.blank||role.enabled)?nativeScopes.filter(s=>s===binding.scope):nativeScopes;
     const storedRole=settingsOf(id),canToggleReceiver=!receiverMutations.has(id)&&(role.enabled||storedRole?.enabled===true||canEnable)&&!row.derived;
     const {grants:_entries,entries:_display,...sourceView}=source;
+    const active=eligible(agent)&&attachments.has(id);
     return {sessionId:id,exists:true,workspaceId:row.workspaceId,workspaceTitle:row.workspaceTitle,archived:row.archived,preset:row.preset,
       source:{...sourceView,scope:source.scope??sourceAllowed[0]??storedScopes[0]??null,storedScopes,allowedScopes:sourceAllowed},
-      receiver:{enabled:role.enabled,storedEnabled:storedRole?.enabled===true,scope:role.scope,defaulted:role.defaulted,allowedScopes:receiverAllowed,active:eligible(agent)&&attachments.has(id)},
+      receiver:{enabled:role.enabled,storedEnabled:storedRole?.enabled===true,scope:role.scope,defaulted:role.defaulted,allowedScopes:receiverAllowed,active,
+        search:active?nativeSearchAccess(agent):null},
       canToggleSource:sourceAllowed.length>0||storedScopes.length>0,canToggleReceiver,
       reason:row.archived?'会话已归档，不能执行接收；原有来源授权仍须复核。':row.derived?'派生或子会话不能启用此功能。':!canEnable&&!role.enabled?'请打开空闲的有效会话后启用接收。':undefined};
   }
@@ -285,10 +304,15 @@ export async function apply(root, rawConfig = {}) {
     if(!eligible(agent))return;
     const sessionId = String(agent.id);
     const current=attachments.get(sessionId),preset=presetOf(agent),role=roleOf(sessionId,preset);
+    // Cordis contextual services are freshly traced proxies on each read.
+    // RC.5 captures a ToolStep before agent/pre-step, and dispatch admits only
+    // the exact captured definitions. Never replace unchanged contributions
+    // or the continuing owner gate just because those proxy identities differ.
+    // Genuine agent/preset/scope/receiver-epoch changes still detach through
+    // the lifecycle hooks and mutation fence.
+    if(current?.agent===agent&&current.scope===binding.scope&&current.epoch===role.epoch&&current.preset===preset)return;
     const scopedTools=agent.ctx?.tools??agent.ctx?.get?.('tools');
     const scopedPrompt=agent.ctx?.systemPrompt??agent.ctx?.get?.('systemPrompt');
-    if(current?.agent===agent&&current.scope===binding.scope&&current.epoch===role.epoch&&current.preset===preset&&
-      current.scopedTools===scopedTools&&current.scopedPrompt===scopedPrompt)return;
     detach(sessionId);
     if (!scopedTools?.register || !scopedPrompt?.section) {
       logError(root, `agent ${sessionId} has no scoped tools/systemPrompt`, new Error('service unavailable'));
@@ -297,9 +321,10 @@ export async function apply(root, rawConfig = {}) {
 
     const scope = binding.scope;
     let cachedTurn;
+    let cachedSearchAvailable;
     let cachedText;
     const tools = buildScopedMemoryTools({ctx: root, engine, scope, agent});
-    const attachment={agent,scope,epoch:role.epoch,fromSeq:role.fromSeq,preset,scopedTools,scopedPrompt,disposers:[],gate:null,currentScope:null};
+    const attachment={agent,scope,epoch:role.epoch,fromSeq:role.fromSeq,preset,disposers:[],gate:null,currentScope:null};
     const currentScope=()=>{
       const currentRole=roleOf(sessionId,presetOf(agent));
       const open=turnBoundary(root,agent.session)?.openTurnStartSeq;
@@ -310,9 +335,9 @@ export async function apply(root, rawConfig = {}) {
     const hostRefresh=typeof scopedPrompt.context==='function';
     if(root.get?.('sessionQuery')&&root.get?.('workspaceRegistry'))tools.push(historyTool(historyAccess,agent,scope,currentScope));
     const disposers=tools.map(tool=>scopedTools.register({...tool,execute(args,exec){
-      if(!currentScope()||!ownerTurn(agent))throw Error('Memory unavailable outside the bound owner turn.');
+      if(exec?.agent!==agent||!currentScope()||!ownerTurn(agent))throw Error('Memory unavailable outside the bound owner turn.');
       return Promise.resolve(tool.execute(args,exec)).then(value=>{
-        if(!currentScope()||!ownerTurn(agent))throw Error('Memory access changed during this request.');
+        if(exec.agent!==agent||!currentScope()||!ownerTurn(agent))throw Error('Memory access changed during this request.');
         return value;
       });
     }}));
@@ -320,16 +345,20 @@ export async function apply(root, rawConfig = {}) {
       required:true,
       name: 'vox-memory',
       order: 900,
-      text: () => {
+      text: context => {
+        if(context?.scope&&context.scope!==agent)return '';
         if(!currentScope()||!(hostRefresh?gate.allowed:ownerTurn(agent)))return '';
         const open=turnBoundary(root,agent.session)?.openTurnStartSeq;
         if(open!=null&&open<attachment.fromSeq)return '';
         const boundary = turnBoundary(root, agent.session);
         const turn = boundary?.lastTurn ?? -1;
-        if (cachedTurn !== turn) {
+        const searchAvailable=nativeSearchAccess(agent,context?.toolStep).memory;
+        if (cachedTurn !== turn || cachedSearchAvailable !== searchAvailable) {
           cachedTurn = turn;
+          cachedSearchAvailable = searchAvailable;
           cachedText = engine.promptForScopeSync(scope, {
             maxChars: Number.isFinite(config.injectionChars) ? config.injectionChars : DEFAULT_CONFIG.injectionChars,
+            searchAvailable,
           }).text;
         }
         return cachedText ?? '';
@@ -678,7 +707,7 @@ export async function apply(root, rawConfig = {}) {
     root.inject(['connection'], (connectionCtx) => {
       connectionCtx.effect(() => connectionCtx.connection.rpc.handle(
         MEMORY_RPC_CHANNEL,
-        createMemoryAdmin({engine,historyAccess,organizer,bindScope:bindFromSettings,sessionCatalog,sessionControls,setSource,setReceiver,listListeners,renameListeners,effectiveGrants}),
+        createMemoryAdmin({engine,historyAccess,organizer,bindScope:bindFromSettings,sessionCatalog,sessionControls,setSource,setReceiver,listListeners,renameListeners,effectiveGrants,chatTools}),
       ));
     });
   }
@@ -687,6 +716,7 @@ export async function apply(root, rawConfig = {}) {
     disposed = true;
     for (const sessionId of [...attachments.keys()]) detach(sessionId);
     await Promise.allSettled([...receiverMutations.values()].map(v=>v.promise).concat([...pendingBindingJobs,...eventChains.values()]));
+    await chatTools.close?.();
     await organizer.close();
     await domain.close();
   });

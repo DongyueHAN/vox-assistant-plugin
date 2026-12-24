@@ -147,6 +147,49 @@ function tool(registrations, name) {
   return registrations.tools.find((item) => item.name === name);
 }
 
+test('contextual service proxies must not replace a native ToolStep declaration during pre-step', async () => {
+  const h=harness();await h.start();
+  try {
+    for(const preset of ['standard','vox-companion']){
+      const {agent,registrations}=h.addAgent('proxy-'+preset,preset);
+      // Cordis returns a new contextual proxy from each service property read,
+      // even though the underlying tool/prompt service has not changed.
+      for(const name of ['tools','systemPrompt']){
+        const service=agent.ctx[name];
+        Object.defineProperty(agent.ctx,name,{get:()=>new Proxy(service,{})});
+      }
+      assert.notEqual(agent.ctx.tools,agent.ctx.tools);
+      await h.created(agent);
+      if(preset==='standard'){
+        assert.ok((await h.rpc('action',{type:'set-receiver',sessionId:agent.id,enabled:true,scope:'personal'})).ok);
+      }
+      const declared=tool(registrations,'vox_memory_search'),section=registrations.prompts[0];
+      assert.ok(declared);
+      // Native RC.5 captures the definition before running agent/pre-step.
+      let admitted=0;
+      await h.emit('agent/pre-step',{agent,messages:[{source:{kind:'user'}}],turn:1,step:1},()=>{admitted++});
+      assert.equal(admitted,1);
+      assert.equal(tool(registrations,'vox_memory_search'),declared,'captured ToolStep identity was invalidated');
+      assert.equal(registrations.prompts[0],section,'unchanged prompt contribution was replaced');
+      await h.emit('agent/pre-step',{agent,messages:[],turn:1,step:2},()=>{admitted++});
+      assert.equal(admitted,2);
+      assert.equal(tool(registrations,'vox_memory_search'),declared);
+      h.startTurn(agent,'合成测试问题',1);
+      const signal=new AbortController().signal;
+      const permitted=await declared.execute({query:'合成'},{agent,signal});
+      assert.deepEqual(permitted.results,[]);
+      await assert.rejects(async()=>declared.execute({query:'合成'},{agent:{id:'foreign'},signal}));
+      await assert.rejects(async()=>declared.execute({query:'合成'},{signal}));
+      assert.equal(section.text({scope:{id:'foreign'}}),'','inherited prompt cannot read the parent receiver');
+      await h.endTurn(agent);
+      assert.ok((await h.rpc('action',{type:'set-receiver',sessionId:agent.id,enabled:false})).ok);
+      assert.equal(tool(registrations,'vox_memory_search'),undefined);
+      assert.ok((await h.rpc('action',{type:'set-receiver',sessionId:agent.id,enabled:true,scope:'personal'})).ok);
+      assert.notEqual(tool(registrations,'vox_memory_search'),declared,'a genuine receiver epoch change must replace declarations');
+    }
+  } finally {await h.dispose();}
+});
+
 test('adapter binds only allowed presets, registers scoped tools, and supplies prompt text', async () => {
   const h = harness({presetBindings: ['vox-companion']});
   await h.start();

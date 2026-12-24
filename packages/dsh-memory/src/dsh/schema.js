@@ -72,10 +72,19 @@ const runSchema=z.object({
 const legacyRunSchema=z.object({scope:z.string(),startedAt:timestamp}).strict();
 const receiptSchema=z.object({requestId:z.string().min(12).max(64),run:runSchema}).strict();
 
+const chatToolName=z.enum(['vox_memory_search','vox_history_search']);
+const chatNames=z.array(chatToolName).max(2).refine(names=>new Set(names).size===names.length,'Duplicate chat tool name');
+const chatFingerprint=z.string().regex(/^[0-9a-f]{64}$/u);
+const chatToolConfigSchema=z.object({
+  version:z.literal(1),stage:z.enum(['pending','complete','needs-recovery']),profileIdentity:chatFingerprint,
+  owned:chatNames,before:chatFingerprint,after:chatFingerprint,beforeOwned:chatNames,afterOwned:chatNames,
+  operation:z.enum(['enable','disable']),updatedAt:timestamp,nonce:z.string().min(1).max(64),errorCode:z.string().max(80).optional(),
+}).strict();
+
 export const memoryDomainSpec = {
   name: 'vox_memory',
-  version: 4,
-  compatibleVersions: [1,2,3],
+  version: 5,
+  compatibleVersions: [1,2,3,4],
   layout: 'per-record',
   tables: {
     records: {valueSchema: memoryRecordSchema},
@@ -87,6 +96,7 @@ export const memoryDomainSpec = {
     grants: {valueSchema: z.object({scope:z.string(), sourceId:z.string(), workspace:z.string().nullable(), cwd:z.string().nullable(), grantedAt:timestamp,enabled:z.boolean().optional(),mode:z.enum(['manual','default']).optional(),grantVersion:z.string().min(1).optional()}).strict()},
     receivers: {valueSchema:z.object({enabled:z.boolean(),scope:z.string().min(1),epoch:z.string().min(1),fromSeq:z.number().int().nonnegative(),everEnabled:z.boolean(),changedAt:timestamp}).strict()},
     listenerprefs: {valueSchema:z.object({name:z.string().min(1).max(80)}).strict()},
+    chattoolconfig: {valueSchema:chatToolConfigSchema},
     maintenance: {valueSchema: z.object({scope:z.string(), rows:z.array(z.object({table:z.enum(['records','revisions']), key:z.string(), value:memoryRecordSchema}).strict()),receipt:receiptSchema.optional()}).strict()},
     forgotten: {valueSchema:z.object({deletedAt:timestamp}).strict()},
   },

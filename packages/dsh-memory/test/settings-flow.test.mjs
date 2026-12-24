@@ -20,7 +20,7 @@ const succeeded=row('old-success-0002','succeeded',{changed:1,startedAt:20,diagn
 const legacy=row('old-unknown-0003','unknown',{code:'LEGACY_UNKNOWN',startedAt:10,diagnostic:'旧版只记载开始时间'});
 const defer=()=>{let resolve;const promise=new Promise(ok=>resolve=ok);return{promise,resolve}};
 
-function mockHost({state=defaultState,entries=[],action,status,catalog}={}){
+function mockHost({state=defaultState,entries=[],action,status,catalog,chatTools}={}){
  const ledger=new Map(entries.map(r=>[r.requestId,r])),active=new Map(),calls=[];
  const view=({scope,requestId})=>{
    const runs=[...ledger.values()].filter(r=>r.scope===scope&&(!requestId||r.requestId===requestId))
@@ -32,6 +32,7 @@ function mockHost({state=defaultState,entries=[],action,status,catalog}={}){
    if(method==='state')return{ok:true,value:state};
    if(method==='organization-status')return status?status(payload,signal,view):view(payload);
    if(method==='session-catalog'&&catalog)return catalog(payload,signal);
+   if(method==='chat-tools-status')return{ok:true,value:chatTools?chatTools():{available:false,state:'unavailable',canEnable:false,canRestore:false}};
    if(method==='action'&&action)return action(payload,{ledger,active},signal);
    throw Error('unexpected RPC '+method);
  }};
@@ -309,4 +310,87 @@ test('correction editor is a normal-height flow container, save and cancel targe
  button(first(),'纠正').props.onClick();await ui.flush();button(first(),'取消').props.onClick();await ui.flush();
  assert.ok(!nodes(first()).some(n=>n.type==='textarea'));assert.equal(host.calls.filter(c=>c.method==='action').length,1);
  assert.ok(textOf(ui.tree).includes('第二条合成记录'));ui.unmount();
+});
+
+const configCard=tree=>nodes(tree).find(n=>n.props.id==='vox-memory-chat-tools');
+const memoryTool='vox_memory_search',historyTool='vox_history_search';
+test('native chat configuration explicitly confirms exact additions/restoration, preserves preexisting permission, fences duplicate clicks',async()=>{
+ const status={available:true,enabled:false,revision:'rev1',owned:[],allowed:[memoryTool],state:'partial',profile:'当前合成配置',canEnable:true,canRestore:false};
+ const release=defer();
+ const host=mockHost({chatTools:()=>structuredClone(status),async action(p){
+  if(p.enabled){await release.promise;Object.assign(status,{enabled:true,revision:'rev2',owned:[historyTool],allowed:[memoryTool,historyTool],state:'enabled',canEnable:false,canRestore:true,restartRequired:true})}
+  else Object.assign(status,{enabled:false,revision:'rev3',owned:[],allowed:[memoryTool],state:'partial',canEnable:true,canRestore:false});
+  return{ok:true,value:{}};
+ }});
+ const ui=mount(host);
+ try{
+  await ui.flush();
+  assert.match(textOf(configCard(ui.tree)),/原先已允许（保留）：vox_memory_search/);
+  assert.match(textOf(configCard(ui.tree)),/尚缺：vox_history_search/);
+  assert.match(textOf(configCard(ui.tree)),/当前合成配置/);
+  assert.equal(button(ui.tree,'恢复原配置').props.disabled,true);
+  button(ui.tree,'开启原生对话检索支持').props.onClick();await ui.flush();
+  assert.match(textOf(configCard(ui.tree)),/确认仅新增以下工具到当前 DSH 原生对话模式：vox_history_search/);
+  assert.equal(host.calls.filter(c=>c.method==='action').length,0);
+  const confirm=button(ui.tree,'确认开启检索支持').props.onClick;
+  const pending=confirm();await confirm();await ui.flush();
+  assert.deepEqual(host.calls.filter(c=>c.method==='action').map(c=>c.payload),[{type:'configure-chat-tools',enabled:true,expectedRevision:'rev1',confirm:true}]);
+  assert.equal(button(ui.tree,'恢复原配置').props.disabled,true);
+  release.resolve();await pending;await ui.flush();
+  assert.match(textOf(configCard(ui.tree)),/插件管理的新增项：vox_history_search/);
+  assert.match(textOf(configCard(ui.tree)),/需要重启宿主或新建原生 Agent/);
+  assert.equal(button(ui.tree,'开启原生对话检索支持').props.disabled,true);
+  button(ui.tree,'恢复原配置').props.onClick();await ui.flush();
+  assert.match(textOf(configCard(ui.tree)),/确认仅移除本插件管理的以下已允许工具：vox_history_search/);
+  await button(ui.tree,'确认恢复原配置').props.onClick();await ui.flush();
+  assert.deepEqual(host.calls.filter(c=>c.method==='action').at(-1).payload,{type:'configure-chat-tools',enabled:false,expectedRevision:'rev2',confirm:true});
+  assert.match(textOf(configCard(ui.tree)),/原先已允许（保留）：vox_memory_search/);
+  assert.equal(button(ui.tree,'恢复原配置').props.disabled,true);
+ }finally{ui.unmount()}
+});
+
+test('configuration conflicts or lost response require a fresh confirmation, local error and verified status; no automatic mutation',async()=>{
+ let status={available:true,enabled:false,revision:'old',owned:[],allowed:[],state:'disabled',canEnable:true,canRestore:false};
+ let attempts=0;
+ const host=mockHost({chatTools:()=>structuredClone(status),async action(){
+  attempts++;
+  if(attempts===1){status={...status,revision:'other',allowed:[memoryTool],state:'partial'};return{ok:false,error:{code:'REVISION_CONFLICT',message:'synthetic'}}}
+  status={...status,revision:'uncertain',state:'needs-recovery',canEnable:false,canRestore:true,owned:[historyTool],reason:'合成待恢复说明'};
+  throw Error('synthetic transport failure');
+ }});
+ const ui=mount(host);
+ try{
+  await ui.flush();button(ui.tree,'开启原生对话检索支持').props.onClick();await ui.flush();
+  const confirm=button(ui.tree,'确认开启检索支持').props.onClick;await confirm();await ui.flush();
+  assert.match(textOf(configCard(ui.tree)),/不会自动重试/);
+  assert.match(textOf(configCard(ui.tree)),/尚缺：vox_history_search/);
+  assert.equal(button(ui.tree,'确认开启检索支持'),undefined);await confirm();assert.equal(attempts,1);
+  button(ui.tree,'开启原生对话检索支持').props.onClick();await ui.flush();
+  await button(ui.tree,'确认开启检索支持').props.onClick();await ui.flush();
+  assert.equal(attempts,2);
+  assert.match(textOf(configCard(ui.tree)),/不能据此判断是否已写入/);
+  assert.match(textOf(configCard(ui.tree)),/需要恢复 \/ 核对/);
+  assert.match(textOf(configCard(ui.tree)),/合成待恢复说明/);
+  assert.equal(button(ui.tree,'开启原生对话检索支持').props.disabled,true);
+  assert.equal(button(ui.tree,'恢复原配置').props.disabled,false);
+  assert.equal(nodes(ui.tree).filter(n=>n.props.role==='alert'&&textOf(n).includes('配置请求连接中断')).length,1);
+  button(ui.tree,'刷新检索配置').props.onClick();await ui.flush();assert.equal(attempts,2);
+ }finally{ui.unmount()}
+});
+test('unverified ownership is visible even when profile unavailable, never appears as a managed or removable tool',async()=>{
+ for(const available of [true,false]){
+  const status={available,enabled:false,revision:'uncertain',owned:[],allowed:available?[memoryTool,historyTool]:[],uncertain:[historyTool,'not-a-vox-tool'],state:'needs-recovery',canEnable:false,canRestore:false};
+  const host=mockHost({chatTools:()=>structuredClone(status)});
+  const ui=mount(host);
+  try{
+   await ui.flush();const content=textOf(configCard(ui.tree));
+   assert.match(content,/待核对的工具名：vox_history_search；尚未确认归属，当前不能安全自动恢复/);
+   assert.doesNotMatch(content,/插件管理的新增项：vox_history_search|非插件管理项[^：]+：[^：]*vox_history_search|not-a-vox-tool/);
+   assert.equal(button(ui.tree,'恢复原配置').props.disabled,true);
+   assert.equal(button(ui.tree,'开启原生对话检索支持').props.disabled,true);
+   button(ui.tree,'恢复原配置').props.onClick();await ui.flush();assert.equal(button(ui.tree,'确认恢复原配置'),undefined);
+   button(ui.tree,'刷新检索配置').props.onClick();await ui.flush();
+   assert.equal(host.calls.some(c=>c.method==='action'),false);
+  }finally{ui.unmount()}
+ }
 });

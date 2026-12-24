@@ -1,4 +1,4 @@
-# 小紫长期记忆写入与会话双开关契约 v4
+# 小紫长期记忆写入与会话双开关契约 v5
 
 适用：DeepSeek Harness 0.3.0-rc.5，宿主包 `packages/dsh-memory`。本文件是仓库中的设计契约，不是用户记忆，也不是送给模型的提示词。实现、迁移和验收发生分歧时，先修复代码或明确修改契约并复测。
 
@@ -15,11 +15,27 @@
 两个 owner 控制动作各自存储、各自撤销：
 
 - **来源／监听**：`set-source(sessionId, scope, enabled)` 授予或取消精确 ID、精确 scope 的原生历史读取权；与过去设置页 `grant-history` / `revoke-history` 同一实现。它从不创建接收绑定，亦不向来源自身添加 prompt/tool 或学习。原生小紫在本绑定 scope 默认开启；普通会话默认关闭。其他 scope 不随一次操作打开或关闭。
-- **接收／学习**：`set-receiver(sessionId, enabled, scope?)` 控制此会话是否启用小紫长期上下文、搜索工具及 owner 后续稳定陈述学习。普通原生 standard/其他有效 preset 必须由 owner 明确启用；原生小紫默认开启，旧小紫/语音路径保留。可单独关闭而保留来源授权，或单独启用而不成为来源。不替换宿主的 Agent loop、模型 Provider、persona、权限、workspace 或 native preset。
+- **接收／学习**：`set-receiver(sessionId, enabled, scope?)` 控制此会话是否启用小紫长期上下文及 owner 后续稳定陈述学习；搜索工具须由宿主当前工具根允许。普通原生 standard/其他有效 preset 必须由 owner 明确启用；原生小紫默认开启，旧小紫/语音路径保留。可单独关闭而保留来源授权，或单独启用而不成为来源。不替换宿主的 Agent loop、模型 Provider、persona、权限、workspace 或 native preset。
+
+宿主实际工具根的声明及 dispatch 为唯一真相。RC.5 标准和原生小紫的 native root 允许两个 Vox 直接搜索；官方「对话」(`chat`) 的 native root 默认 `allow: [web_search, web_fetch]`，未明确配置时不提供 Vox 直接搜索。此时允许的接收仍有预算内上下文及有效 owner 自动学习，来源权限完全独立；不能提取遗漏的长期记忆或其他授权历史作为直接工具调用。仅当该模型 step 实际声明 `vox_memory_search` 时，预算遗漏提示才建议直接调用；否则只说明遗漏，绝不把不存在的工具当作可调用。程序工具/其他自定义根仍服从原生声明，不自行替换 root、扩权或额外调用模型。只有下面独立的一次性 owner 配置操作可以明确改变原生 Chat 自己的工具准入。
+
+RC.5 `ToolStep.capture()` 先于 `agent/pre-step`；原生执行只承认可见、且与该 step 声明为同一个对象的 definition。Cordis 每次访问 contextual service 返回新 Proxy，不可用代理对象相等判定服务变化。接收注册根据真实 Agent、scope、epoch、有效 preset 复用同一个 attachment 与 owner gate；只有实际生命周期变更或授权变更才卸载重建。执行仍复核实际 `exec.agent` 与 bound Agent 一致。两个步骤之间保留同轮 owner gate，非 owner、新自动轮、旧 Agent/epoch 或被撤权来源依旧不得读取。这不是更换 Agent loop 或放宽宿主权限。
 
 RC.5 允许空白普通会话在第一轮开始前选择其他 preset；不可变 `session.header.agentPreset` 仍可能是 `standard`。使用宿主 `agentPresets.presetForSession(session)` 的持久投影与 `agentPresets.composedPreset(agent.ctx)` 的当前 composition 判定；不一致、未知、派生、共享/隐藏等身份不得获接收。不显式选择接收时，空白离开小紫自动停用；已有显式选择随原会话持久化，实际角色仍须有效。恢复、重新挂载及每次工具执行均核验当前有效接收、scope 和唯一本次启用 epoch；旧 Agent、旧声明、旧 scope 不能继续使用。接收 ON 只允许有效、未归档、空闲的独立会话；绑定过且已开始聊天的会话不可换 scope。允许在运行中 OFF，立即栅栏阻断新注入、检索及挂起学习；当前已经提交的模型输入、已经保存在原生对话中的文字不能撤回。已用过私有接收的会话即使 OFF，也不得把原生既有私有上下文交给 guest 或新自动 turn；owner 可继续原生无记忆对话。
 
 每次显式接收启用／关闭或显式 scope 改绑都保存唯一 epoch、激活序列边界、scope 和曾经启用标记。v4 前原生 Xiaozi 队列只兼容无显式开关的默认 epoch。中途切换、关闭后再开启或当前有效模式不符的旧队列失效，不能通过切回而补写。归档、清空记忆、删除原生会话不隐式抹去设置/绑定或来源撤销记录。
+
+## 原生对话检索配置（v5；独立、显式、可还原）
+
+这项功能独立于每个会话的两个开关：`工具可见 = 原生工具根允许列表 ∩ 当前 Agent 实际注册`。未修改原生 Chat ID、persona、插件组合中的其他项、模型、Agent Loop 或原生 Session。普通 Chat 即便模式允许两个新名称，其 receiver OFF 时不注册、不宣告、不执行；source-only 仍只授权其他接收者按需读取。启用后仍需逐会话开启接收和原有来源许可。模型选择工具的正常原生往返不是新增自动记忆模型调用。
+
+仅在设置页 owner 读取 `chat-tools-status` 后，通过显示精准增删的名称、当前 profile、持久配置与重启影响并二次确认，调用 `configure-chat-tools(enabled,expectedRevision,confirm:true)`。宿主 `configEditor.entries()` 必须确认唯一、活跃、原生 `preset-chat`（config.id=chat）、唯一直接且无条件启用的 native registry。使用官方 `ConfigEditor.edit(entry, change)` 对最新 raw 配置且在其文件锁内仅追加原本缺少的 `vox_memory_search`、`vox_history_search`；不固定假定用户原列表、不删任何其他名称、不绕过原生 root。保留所有其他当前字段和值（正规 YAML 序列格式可能变化，不承诺文件排版原样）。未挂载 ConfigEditor、非唯一/替代 registry、非法 allow、路径不明、非当前 profile、符号/硬链接等拒绝自动写入；因 RC.5 没有公开目标层保证，任意非空共享 home patch 或启动 overlay 均保守拒绝，即使其他层看似无关。不在 activation、dispose、重启、清空记忆或 per-session toggle 内静默编辑。
+
+先将持久意图及精确指纹、独立 profile 指纹与管理的新增名称写入 `chattoolconfig`；同一进程内串行，确认 revision 与锁内当前完整 raw 配置指纹及 profile 身份再次比较。既有同名永不成为本插件拥有。会话设置不保存完整 preset 或未知用户配置/路径，也不向模型发送它们。编辑成功必须确认精确结果并额外检查 `agentPresets.resolve('chat').broken`：宿主外层校验可拒绝非法参数，但内部预设插件失效可能只标 broken 而 ConfigEditor 返回成功；失败仅当配置仍确切匹配本次写入时补偿移除刚引入的两项中的实际新增项，并复核恢复健康，否则保留待核对状态，不覆盖并发自定义。撤销不自动重新加入已移除权限。未知/中断只能通过实际 healthy before/after 指纹匹配确认归属，不能安全确认则明确显示潜在待核对的两名称，禁止再次自动修改、不自动重试；复制到异 profile 的账本也不得授权变更。
+
+「恢复原配置」在同一个 profile 内从最新配置只移除本插件实际新增且尚在列表的名称；保留启用前同名、其他原始许可、用户之后自定义内容。观察到用户手动移除时放弃该名称的所有权，之后手动重加视为既有；宿主不提供逐工具配置事件，无法判断两次观察之间删除又以完全相同配置重加的不可见操作，因此恢复前仍显示精准拟移除名字供 owner 确认。还原后的配置与继承一致时由官方编辑器消除无用 override；有其他自定义时保留。未确认的 pending 或复制账本不触发还原，用户可在原生配置核对。卸载前可在插件设置中先还原，但正常卸载不静默修改 host patch；残留许可名在 Memory 插件未注册时完全不可调用，原生历史与用户其他设置保持。
+
+宿主 live Agent 持有已创建的 preset revision；启用和恢复后新建 Agent 使用新配置，原已有聊天的 live Agent 不自动刷新。用户应完整退出、重启 DSH，重新打开同一 native Session；仅关闭侧栏或切换 UI 并不保证冷恢复。不替已开始的会话强制 recompose/cancel。会话接收 OFF 仍立即拒绝私有检索，接收设置独立于允许列表；头部显示实际 live Agent root 可用性，设置卡显示持久配置及重启要求，不混淆。
 
 ## 自动链路（不新增 LLM 调用）
 
@@ -35,7 +51,7 @@ RC.5 允许空白普通会话在第一轮开始前选择其他 preset；不可�
 
 原生会话历史是独立的持久来源权限，owner 逐个同意精确 Session ID 和 scope，不授权“整个工作区/整个电脑”。原生 Xiaozi 只有同一绑定作用域的默认来源权限，冷旧会话依据原生模式与既有绑定在实际请求时验证；未确定原生工作区登记槽的空白新会话不提前固定来源坐标。默认首次实际确认时固定原 workspace/cwd，显式开启也固定当时验证的坐标。曾经使用接收且可能有私有上下文的来源（包括普通 preset overlay、之后 OFF 的会话或原生小紫）只允许其原绑定 scope，不能借普通角色让旧跨 scope 授权有效。普通 source-only 仍默认关；v3 旧显式授权按原 scope/原坐标保留，不静默扩大。明确 OFF 留持久 tombstone，防止重启或后续空白改绑自动恢复默认来源权限；另一个 scope 的既存显式授权不受影响。v3 曾物理删除的旧普通授权无法重建为 tombstone，仍按普通默认关闭规则处理。
 
-owner 的自然问题可按需调用 `vox_history_search(query, sessionId?)`，**不再要求逐轮出现“回顾历史”等触发词**。关键词为 1–100 字字面文本；可选确切 Session ID 仅检索指定来源，也能触及较旧授权。当前 owner turn、接收权限、绑定和实际 workspace、来源有效 preset、可见性、原 cwd/工作区及授权在读取前后和返回结果前复核，撤销同步栅栏及唯一授权版本拒绝在途/同毫秒撤销重授权的旧结果。明确要求不查历史时拒绝；工具何时被主模型选择不是本模块可保证的结果。不主动往对话注入任意历史，不后台逐轮检索或复制正文，不自动学习检索引文。目录仅查询实际原生 `sessionController.list`／live metadata 投影的标题、ID、活动、模式、workspace/归档元数据；冷缓存不完整时可手输 ID，所有授权和检索实际使用单一原生会话观察，标题/缓存不是权限。最多显示 60 个筛选候选，对于默认广域检索至多 24 个最近候选、最多 24 个手动授权来源每 scope；可指定确切 ID 到达旧授权。
+宿主当前模式实际允许直接历史检索时，owner 的自然问题可按需调用 `vox_history_search(query, sessionId?)`，**不再要求逐轮出现“回顾历史”等触发词**。关键词为 1–100 字字面文本；可选确切 Session ID 仅检索指定来源，也能触及较旧授权。当前 owner turn、接收权限、绑定和实际 workspace、来源有效 preset、可见性、原 cwd/工作区及授权在读取前后和返回结果前复核，撤销同步栅栏及唯一授权版本拒绝在途/同毫秒撤销重授权的旧结果。明确要求不查历史时拒绝；工具何时被主模型选择不是本模块可保证的结果。不主动往对话注入任意历史，不后台逐轮检索或复制正文，不自动学习检索引文。目录仅查询实际原生 `sessionController.list`／live metadata 投影的标题、ID、活动、模式、workspace/归档元数据；冷缓存不完整时可手输 ID，所有授权和检索实际使用单一原生会话观察，标题/缓存不是权限。最多显示 60 个筛选候选，对于默认广域检索至多 24 个最近候选、最多 24 个手动授权来源每 scope；可指定确切 ID 到达旧授权。
 
 返回至多 8 段带来源会话、seq、时间的 owner 可见用户／助手文本；不返回 reasoning、工具调用、tool result、注入的提示、运行时上下文或非 owner 对话。私有/隐藏/共享、子代理/分叉/继承来源拒绝；同一标记不能跨任意插件推断权限。RC.5 的归档是全局隐藏标记，原 `workspace.sessionIds` 的 header/cwd 验证槽保留，故普通和小紫各自合法已授权来源归档后仍可按需冷读取；已归档的接收者不能执行历史读取。原归属变动、源不可读/删除、模式变化、撤销均不返回。源删除不自动注销已有授权，撤销只阻止今后读取，已显示引文和原始日志不动。保留授权的空作用域仍可访问管理页并撤权。
 
@@ -55,4 +71,4 @@ RC.5 的 `sidebar.workspaces` 为独占 single 插槽，无“未分组下方”
 
 ## 保存与兼容
 
-契约文档在本仓库 `docs/spec/memory-write-contract.md`；用户的实际记忆**不在 Git**，由 DSH 当前 profile 的 `storageDomain.open({name:"vox_memory"})` 管理。域版本 v4 接受 v1/v2/v3；沿用所有记录、修订、候选、排队、绑定、原 scope/cwd/工作区授权、整理运行和删除标记。grants 的 v4 可选 enabled/mode/grantVersion 缺省兼容旧手动授权；新增 receivers 与 listenerprefs（实际 RC.5 存储表名只允许小写等）保存独立接收许可、epoch 和虚拟分区名。授权/绑定/接收及原生 Session 不属于记忆内容清空范围。runs 兼容 v2 的 scope/startedAt-only 记录，迁移时明确「旧版结果未知」：不能证明供应商调用或是否已提交，保留 requestId 防重放。v3 持久化安全码、时间、变更数及未决记录 ID，不存自由模型冲突说明、推理、完整响应、模型请求原文或凭证；owner 仅按作用域查询。正在进行的旧进程被中断时，依 WAL 凭证恢复或标记中断，不自动重试。设置卡片按本页确认的 requestId 实时查询阶段并显示成功/失败/零变更/未决组；打开时若宿主仍有活动请求则跟踪该 ID，若没有，本页没有当前请求。确认后的终态不会被旧状态读取覆盖；页内刷新保留该请求，切换作用域或重新打开仅恢复实际活动请求，已结束结果在默认折叠的「最近整理记录」（最近十条）中以历史标签展示，无即时警报。已明确结束的本次结果可以关闭，仅清除本页反馈，账本不变。未确认提交与已提交待检查点的既往请求仍单独醒目标示为待核对，包括超出最近十条的条目；旧版 started-only 的未知仅是历史未知。此显示区分不改变原账本、整理计划、模型调用与权限边界。旧候选可人工处理，不再注册模型提案写入工具。撤回/卸载不删除原生对话；开发测试一律使用隔离临时 DSH_HOME。验收命令与边界见 [验收记录](../vox-memory-acceptance.md)。
+契约文档在本仓库 `docs/spec/memory-write-contract.md`；用户的实际记忆**不在 Git**，由 DSH 当前 profile 的 `storageDomain.open({name:"vox_memory"})` 管理。域版本 v5 接受 v1/v2/v3/v4；沿用所有记录、修订、候选、排队、绑定、原 scope/cwd/工作区授权、整理运行和删除标记，并增加独立 `chattoolconfig` 所有权账本。该账本不属于作用域清空或普通插件卸载的删除范围。grants 的 v4 可选 enabled/mode/grantVersion 缺省兼容旧手动授权；新增 receivers 与 listenerprefs（实际 RC.5 存储表名只允许小写等）保存独立接收许可、epoch 和虚拟分区名。授权/绑定/接收及原生 Session 不属于记忆内容清空范围。runs 兼容 v2 的 scope/startedAt-only 记录，迁移时明确「旧版结果未知」：不能证明供应商调用或是否已提交，保留 requestId 防重放。v3 持久化安全码、时间、变更数及未决记录 ID，不存自由模型冲突说明、推理、完整响应、模型请求原文或凭证；owner 仅按作用域查询。正在进行的旧进程被中断时，依 WAL 凭证恢复或标记中断，不自动重试。设置卡片按本页确认的 requestId 实时查询阶段并显示成功/失败/零变更/未决组；打开时若宿主仍有活动请求则跟踪该 ID，若没有，本页没有当前请求。确认后的终态不会被旧状态读取覆盖；页内刷新保留该请求，切换作用域或重新打开仅恢复实际活动请求，已结束结果在默认折叠的「最近整理记录」（最近十条）中以历史标签展示，无即时警报。已明确结束的本次结果可以关闭，仅清除本页反馈，账本不变。未确认提交与已提交待检查点的既往请求仍单独醒目标示为待核对，包括超出最近十条的条目；旧版 started-only 的未知仅是历史未知。此显示区分不改变原账本、整理计划、模型调用与权限边界。旧候选可人工处理，不再注册模型提案写入工具。撤回/卸载不删除原生对话；开发测试一律使用隔离临时 DSH_HOME。验收命令与边界见 [验收记录](../vox-memory-acceptance.md)。

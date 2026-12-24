@@ -155,6 +155,34 @@ test('stored receiver intent can be shut off even if an inconsistent mount is un
  }finally{ui.unmount()}
 });
 
+test('receiver distinguishes native mode direct-search restrictions from independent context, learning and listen grants',async()=>{
+ for(const {search,match,notice,absent} of [
+  {search:{known:true,memory:false,history:false,program:false},match:/开\/检索受限/,notice:/不可直接使用记忆检索、历史检索工具/,absent:/可能通过程序接口/},
+  {search:{known:true,memory:true,history:false,program:true},match:/开\/检索受限/,notice:/不可直接使用历史检索工具.*可能通过程序接口/,absent:/不可直接使用记忆检索/},
+  {search:{known:true,memory:false,history:true,program:false},match:/开\/检索受限/,notice:/不可直接使用记忆检索工具/,absent:/历史检索工具/},
+  {search:{known:false,memory:true,history:true,program:true},match:/开\/检索待确认/,notice:/暂无法确认当前模式的直接检索工具权限/,absent:/可能通过程序接口/},
+  {search:null,match:/开\/检索待确认/,notice:/暂无法确认当前模式的直接检索工具权限/,absent:/可能通过程序接口/},
+  {search:{known:true,memory:true,history:true,program:false},match:/^使用小紫 开$/,absent:/检索受限|检索工具权限/}
+ ]){
+  const controls=ready();controls.preset='chat';
+  controls.receiver={enabled:true,storedEnabled:true,active:true,scope:personal,allowedScopes:[personal],search};
+  controls.source={enabled:true,scope:personal,scopes:[personal],storedScopes:[personal],allowedScopes:[personal]};
+  const calls=[],c=client({async rpc(method,payload){calls.push({method,payload});if(method==='session-controls')return{ok:true,value:clone(controls)};throw Error('unexpected RPC')}});
+  const ui=c.mount('conversation.session.header.utilities',{sessionId:controls.sessionId});
+  try{
+   await ui.flush();
+   assert.equal(sourceSwitch(ui).props['aria-checked'],true);
+   assert.equal(receiverSwitch(ui).props['aria-checked'],true);
+   assert.match(textOf(receiverSwitch(ui)),match);
+   const content=textOf(ui.tree);
+   if(notice){assert.match(content,notice);assert.match(content,/记忆上下文和自动学习仍开启/);assert.match(content,/监听授权独立生效/)}
+   assert.doesNotMatch(content,absent);
+   assert.match(receiverSwitch(ui).props.title,/取决于原生模式及权限/);
+   assert.equal(calls.some(c=>c.method==='action'),false);
+  }finally{ui.unmount()}
+ }
+});
+
 test('virtual listener panel sorts authoritative list, renames durably, collapses and uses native open only',async()=>{
  let name='小紫监听的会话';const calls=[];
  const items=[

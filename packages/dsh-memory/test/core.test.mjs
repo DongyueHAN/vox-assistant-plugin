@@ -225,6 +225,13 @@ test('injection never cuts inside a fact and states that omitted records remain 
   assert.ok(compiled.text.length <= 500 + 200, 'the explanatory notice may exceed only the selected line budget slightly');
   assert.ok(compiled.omitted > 0);
   assert.match(compiled.text, /did not fit/u);
+  assert.match(compiled.text, /Use vox_memory_search/u);
+  const restricted=compileInjection(records,{now:10,maxChars:500,searchAvailable:false});
+  assert.equal(restricted.omitted,compiled.omitted);
+  assert.deepEqual(restricted.selectedIds,compiled.selectedIds);
+  assert.match(restricted.text,/did not fit/u);
+  assert.doesNotMatch(restricted.text,/vox_memory_search|vox_history_search/u);
+  assert.match(restricted.text,/current native mode does not declare/u);
   for (const id of compiled.selectedIds) {
     assert.match(compiled.text, new RegExp(id, 'u'));
   }

@@ -256,9 +256,9 @@ export function createMemoryEngine({
     return activeForScopeSync(scope, at);
   }
 
-  function promptForScopeSync(scope, {at = now(), maxChars = injectionChars} = {}) {
+  function promptForScopeSync(scope, {at = now(), maxChars = injectionChars, searchAvailable = true} = {}) {
     const active = activeForScopeSync(scope, at);
-    return compileInjection(active, {now: at, maxChars});
+    return compileInjection(active, {now: at, maxChars, searchAvailable});
   }
 
   async function promptForScope(scope, options = {}) {

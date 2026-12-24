@@ -11,6 +11,7 @@ function renderedLine(record) {
 export function compileInjection(records, {
   now,
   maxChars = DEFAULT_INJECTION_CHARS,
+  searchAvailable = true,
 } = {}) {
   const at = Number.isFinite(now) ? now : Date.now();
   const active = records.filter((record) =>
@@ -65,7 +66,8 @@ export function compileInjection(records, {
     text = header + parts.join('\n\n');
   }
   if (omitted > 0) {
-    text += `${text ? '\n\n' : header}${omitted} active Vox Memory item(s) did not fit in this context. Use vox_memory_search rather than assuming they do not exist.`;
+    const guidance = searchAvailable ? 'Use vox_memory_search rather than assuming they do not exist.' : 'Do not assume the omitted items do not exist. Do not claim access to a search tool that the current native mode does not declare.';
+    text += `${text ? '\n\n' : header}${omitted} active Vox Memory item(s) did not fit in this context. ${guidance}`;
   }
   return {text, selectedIds: selected.map((r) => r.id), omitted};
 }

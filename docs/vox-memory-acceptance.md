@@ -2,6 +2,28 @@
 
 基线：Windows，feature/plugin 初版起点 `067e833`，有效 preset 修复起点 `6d74653`；DeepSeek Harness 安装版 0.3.0-rc.5。下列复验均使用合成记录，未调用云端模型、打开麦克风、修改日用 DSH profile 或打包发布。
 
+## v5 官方 ConfigEditor 对话检索配置（本地实现）
+
+在原生工具 dispatch 修复基础上，当前新增独立 owner 授权的 Chat 工具根配置与精确还原；默认不开，不在插件挂载、卸载、重启或会话开关时改宿主。使用原生 Chat ID、Agent Loop 和官方 ConfigEditor，仅增删本插件实际引入的 Vox 工具许可；不是另一个 Agent 或记忆数据库。
+
+- **实际原生协议：** `rc5-chat-tools-proof.mjs` 在真实安装版 RC.5、隔离独立 profile 及 Messages 回环 SSE 上 **7 个阶段、16/16 native 场景通过，36 次本机 HTTP POST**。8 个实际两个 Vox 工具的原生循环、16 条成功 native tool/result；另有 4 条刻意伪造的未声明工具调用均 UNKNOWN_TOOL 拒绝，无私有证据。不是直接调用当前工具对象的假验收。正常标准、小紫不变；原生 Chat 的准入集合只增加两个 Vox 名称，原来网页工具保留，未允许其他工具仍不可用；普通 receiver OFF 不注册也不宣告。
+- **配置/权限：** 真实 owner RPC 阻止 guest、缺确认、陈旧 revision、重复动作没有重复变更；保留用户原先允许一个同名工具及启用后修改的自定义描述，并仅还原插件增加名单。已聊天的 live Agent 保留旧 revision（包括还原之后）；合法 fixture owner handle dispose 后同 Session ID 冷恢复、完整宿主重启或新建 Agent 采用当前配置。实际共享 home 与 launch 覆盖均拒绝、文件未变。实际 ConfigEditor.remove 隔离 profile 自加的 Memory 插件 row 后冷恢复，旧/新 Chat 无 Vox 工具、旧名伪造调用拒绝；再加回插件可依据保存账本还原。独立官方安装/卸载命令另由 lifecycle probe 验证；不声称修改过日用插件管理器。
+- **兼容与数据：** 真正 v4 schema（没有 `chattoolconfig`）先种旧工作区事实再冷 v5，旧记录保留，管理协议 v5。已启用时清空个人记忆不改变配置归属/确认 revision，旧工作区记录仍在。所有正常自动学习仍是额外 LLM 调用 0；只使用合成资料和回环模拟接口。
+- **实际 Web 操作：** 官方本地 link 安装到临时 profile，未使用 launch overlay。隔离 headless Edge 的实际原生设置卡点击核对后取消，临时 profile patch 字节完全未改；再次确认开启后持久化两个名字及 owned；刷新、重新打开设置显示同一状态及重启提示；确认精确恢复后新名字移除。真实 1180px/520px 原编辑、版本、历史授权、header/hero 和虚拟列表原回归全部通过。
+- **异常边界：** 早期单独隔离实验实测外层非法 ConfigEditor config 拒绝且文件不变，但内层非法 allow 可导致 edit 返回成功、preset roster broken；因此产品只构造两固定合法名称、比较当前完整配置指纹、核验 roster、必要时用精确差值补偿，未知状态不自动修改。12 个核心配置单测覆盖真实临时文件预检、替代 root、陈旧 / 并发用户修改、持久化失败、精确 before/after 恢复、复制到异 profile、破损子预设补偿。原本用户同名、观察到的人工删除重加及其他配置保留；不能区分两次观察间完全不可见的同名移除再加，确认页必须展示拟恢复名。未知状态单独显示有待核对的名称，不能执行，严禁用旧整套快照覆盖用户配置。
+- **全量回归：** 193/193 Node（Memory 150、Companion/语音 43）；真实 12 阶段 memory smoke（v1/v3→v5 等）；真实 13 次手动整理确认→13 次 POST；11/11 真实 native tool SSE regression；官方 add/remove/reinstall lifecycle；真实隔离 Web 设置均通过。全程不操作日用 DSH、云账户、用户历史、实际音频设备或 Mac。
+
+## RC.5 原生工具 dispatch 回归（69bea5a 后，本地修复）
+
+此前双开关隔离实验只验证了模型请求的工具声明及从当前注册表直接取工具执行，未经过同一个原生 `ToolStep` 从捕获到模型 tool_use 再到 dispatch 的完整链路。新的 `tests/integration/rc5-native-tool-proof.mjs` 在真实安装版 RC.5、独立临时 DSH_HOME、真正的 DeepSeek Messages adapter 与本机 SSE mock 中复现缺陷并验证修复，无实际账号、远程模型或日用历史输入。
+
+- **修复前真实红灯：** 标准接收会话第一次原生 step 成功声明两个 Vox 工具，模拟 provider 返回两个合法 tool_use；宿主记录两个 `UNKNOWN_TOOL`，turn/end 为 blocked，无第二步。实际 `agent.ctx.tools === agent.ctx.tools` 及 systemPrompt 同类比较均为 false；pre-step 重注册使捕获对象被替换并重置 owner continuation gate。真实宿主源 `dsh-agent-loop/src/agent.ts`、`dsh-tools/src/step.ts`、`dsh-tools/src/index.ts` 与 Cordis `src/utils.ts` 确认该机制。
+- **修复后真实绿灯：** 标准显式接收及原生小紫，分别在首次与冷重启后通过真正 native loop 运行两工具 step。共 11 场景，23 次 loopback HTTP POST；4 个真实两工具循环、8 条成功原生 tool/result，按实际 call ID 进入下一步 provider 请求，合成记忆和精确获授权普通来源的引文均命中，第二步产生最终正文。正常 Agent 工具轮次并非额外自动学习模型调用。来源仅开、接收 OFF、旧 Agent/epoch 权限栅栏和原生模式不变。
+- **受限官方 chat 根：** 已直接挂载真实安装版的 `allow: [web_search, web_fetch]`，不扩大权限。接收启用、原生对话正常回复、owner 直接陈述正常学习；长期记忆注入超过预算时明确提示遗漏而不指示调用任何不存在的 Vox 直接工具，冷重启仍正常。source 与 receiver 状态独立，owner RPC 报告实际直连工具可用性。UI 组件回归覆盖全部可用、部分受限、全部受限、程序型和未知等状态；非直连工具是否能使用由宿主程序接口实际声明决定，不承诺/绕过。
+- **其他回归：** 全套 Node 177/177（记忆 134、Companion/语音 43），真实安装版隔离 12 阶段记忆 smoke、严格一次手动整理 13 次确认对应 13 次回环 POST、真实隔离 Edge 设置/双开关/纠正编辑/虚拟侧栏点击全部通过。修复不迁移 storageDomain、不改原生 DSH、Companion 或语音链路。之前只调用当前注册对象的测试仍保留用于权限细节；新 proof 才负责捕获→声明→实际 SSE→原生执行→下一步的完整回归。
+
+本地隔离 mock 明确证明 native dispatch 恢复；真实 DeepSeek 云模型能否自行选择工具与日用 Electron 部署仍须在正式 GitHub 更新后，使用 owner 专用合成会话复验。不读取或重放未获授权的真实对话。
+
 ## v4 双开关任务验收（eb6d3aa 后，本地实现）
 
 本轮目标是拆分会话来源与接收/学习两项独立能力，不只是更换 preset 或给普通会话泄漏小紫的记忆。使用安装版 RC.5 及隔离临时 DSH_HOME，本地开发包未提交发布。真实云账户和日用 Electron 均未操作。
@@ -112,6 +134,8 @@ fb5234e 的旧校验把 `unresolved.refs` 和 durable 写入复用同一个占�
 ```powershell
 node --test packages/dsh-memory/test/*.test.mjs packages/dsh-companion/test/*.test.mjs tests/windows-duplex.test.mjs tests/speech-contract.test.mjs
 node tests/integration/dsh-memory-smoke.mjs "D:/DeepSeek Harness"
+node tests/integration/rc5-native-tool-proof.mjs "D:/DeepSeek Harness"
+node tests/integration/rc5-chat-tools-proof.mjs "D:/DeepSeek Harness"
 node tests/integration/rc5-organization-proof.mjs "D:/DeepSeek Harness"
 node tests/integration/rc5-settings-ui-proof.mjs "D:/DeepSeek Harness"
 node packages/dsh-companion/test/manual/rc5-stream-proof.mjs "D:/DeepSeek Harness"
