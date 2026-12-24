@@ -46,21 +46,21 @@ test('confirm, reject, correct, retract, and forget from the manager use the sam
     scope: PERSONAL_SCOPE, text: '现在我喜欢无糖茶', targetId: record.id,
     source: source(), idempotencyKey: 'ui-confirm',
   });
-  assert.equal((await handle('action', {type: 'confirm', id: candidate.id}, signal, owner)).ok, true);
+  assert.equal((await handle('action', {type: 'confirm', scope:PERSONAL_SCOPE,id: candidate.id}, signal, owner)).ok, true);
   let state = await handle('state', null, signal, owner);
   assert.equal(state.value.candidates.length, 0);
   assert.match(state.value.previews[PERSONAL_SCOPE], /现在我喜欢无糖茶/u);
   assert.doesNotMatch(state.value.previews[PERSONAL_SCOPE], /旧的我喜欢甜茶/u);
 
-  assert.equal((await handle('action', {type: 'correct', id: record.id, text: '  保留内部\n空白  '}, signal, owner)).ok, true);
+  assert.equal((await handle('action', {type: 'correct', expected:{scope:PERSONAL_SCOPE,revision:2},id: record.id, text: '  保留内部\n空白  '}, signal, owner)).ok, true);
   state = await handle('state', null, signal, owner);
   assert.equal(state.value.records[0].text, '保留内部\n空白');
 
-  assert.equal((await handle('action', {type: 'retract', id: record.id}, signal, owner)).ok, true);
+  assert.equal((await handle('action', {type: 'retract', expected:{scope:PERSONAL_SCOPE,revision:3},id: record.id}, signal, owner)).ok, true);
   state = await handle('state', null, signal, owner);
   assert.equal(state.value.records.length, 0);
   assert.equal(state.value.previews[PERSONAL_SCOPE], '');
-  assert.equal((await handle('action', {type: 'forget', id: record.id}, signal, owner)).ok, true);
+  assert.equal((await handle('action', {type: 'forget', expected:{scope:PERSONAL_SCOPE,revision:4},id: record.id}, signal, owner)).ok, true);
   assert.equal((await engine.history(record.id).catch((error) => error.code)), 'NOT_FOUND');
 });
 
@@ -69,10 +69,10 @@ test('reject leaves a candidate inactive and unknown proposals return a stable e
   const candidate = await engine.proposeCandidate({
     scope: PERSONAL_SCOPE, text: '我不吃香菜', source: source(), idempotencyKey: 'ui-reject',
   });
-  assert.equal((await handle('action', {type: 'reject', id: candidate.id}, signal, owner)).ok, true);
+  assert.equal((await handle('action', {type: 'reject', scope:PERSONAL_SCOPE,id: candidate.id}, signal, owner)).ok, true);
   assert.equal((await engine.listCandidates({state: 'pending'})).length, 0);
   assert.equal((await engine.list()).length, 0);
-  const missing = await handle('action', {type: 'confirm', id: 'cand_missing'}, signal, owner);
+  const missing = await handle('action', {type: 'confirm', scope:PERSONAL_SCOPE,id: 'cand_missing'}, signal, owner);
   assert.equal(missing.ok, false);
   assert.equal(missing.error.code, 'NOT_FOUND');
 });
@@ -100,7 +100,7 @@ test('a non-owner cannot mutate even with a valid candidate id', async () => {
   const candidate = await engine.proposeCandidate({
     scope: PERSONAL_SCOPE, text: '不要记住我', source: source(), idempotencyKey: 'non-owner',
   });
-  const denied = await handle('action', {type: 'confirm', id: candidate.id}, signal, operator);
+  const denied = await handle('action', {type: 'confirm', scope:PERSONAL_SCOPE,id: candidate.id}, signal, operator);
   assert.equal(denied.ok, false);
   assert.equal((await engine.listCandidates()).find((item) => item.id === candidate.id).state, 'pending');
 });

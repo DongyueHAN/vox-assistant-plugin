@@ -1,8 +1,10 @@
 import {
-  PERSONAL_SCOPE,
+  PERSONAL_SCOPE, MemoryError,
   createMemoryEngine,
 } from './src/core/index.js';
-import {parseRememberDirective} from './src/dsh/directives.js';
+import {learnUserStatement,ownerUser,ownerTurn} from './src/dsh/learn.js';
+import {createHistoryAccess,historyTool} from './src/dsh/recall.js';
+import {createOrganizer} from './src/dsh/maintenance.js';
 import {memoryDomainSpec} from './src/dsh/schema.js';
 import {buildScopedMemoryTools} from './src/dsh/tools.js';
 import {MEMORY_RPC_CHANNEL, createMemoryAdmin} from './src/dsh/admin.js';
@@ -61,14 +63,29 @@ export async function apply(root, rawConfig = {}) {
       revisions: domain.table('revisions'),
       candidates: domain.table('candidates'),
       writes: domain.table('writes'),
-      bindings: domain.table('bindings'),
+      bindings: domain.table('bindings'), maintenance: domain.table('maintenance'), forgotten:domain.table('forgotten'),
     },
     injectionChars: Number.isFinite(config.injectionChars) ? config.injectionChars : DEFAULT_CONFIG.injectionChars,
   });
 
+  await engine.recover();
+  const historyAccess=createHistoryAccess({grants:domain.table('grants'),query:()=>root.get?.('sessionQuery'),workspace:()=>root.get?.('workspaceRegistry')});
+  const organizer=createOrganizer({engine,runs:domain.table('runs'),route:()=>root.get?.('agentDefaultModel')?.currentSelection(),llm:()=>root.get?.('llm')});
   const attachments = new Map();
   const eventChains = new Map();
   let disposed = false;
+
+  function hasScope(sessionId,scope){
+    return scope===PERSONAL_SCOPE||!!root.get?.('workspaceRegistry')?.list().some(w=>scope==='workspace:'+encodeURIComponent(w.id)&&w.sessionIds.includes(sessionId));
+  }
+  async function bindFromSettings(sessionId,scope){
+    const agent=root.agents.get(sessionId);
+    if(!agent||sessionPreset(agent)!=='vox-companion'||!attachments.has(sessionId)||!hasScope(sessionId,scope))
+      throw new MemoryError('SCOPE_DENIED','请先打开小紫会话；只能绑定个人或该会话所属工作区。');
+    if(engine.bindingFor(sessionId)?.scope!==scope && agent.session.snapshotEvents().some(e=>e.type==='user/message'||e.type==='assistant/message'))
+      throw new MemoryError('NEW_SESSION_REQUIRED','此会话已有原生上下文。请新建空白小紫会话，再绑定新作用域。');
+    const binding=await engine.bindSession(sessionId,scope,{source:'user'});attach(agent,binding);
+  }
 
   function detach(sessionId) {
     const current = attachments.get(sessionId);
@@ -99,11 +116,21 @@ export async function apply(root, rawConfig = {}) {
     let cachedTurn;
     let cachedText;
     const tools = buildScopedMemoryTools({ctx: root, engine, scope, agent});
-    const disposers = tools.map((tool) => scopedTools.register(tool));
-    disposers.push(scopedPrompt.section({
+    const currentScope=()=>attachments.get(sessionId)?.scope===scope && engine.bindingFor(sessionId)?.scope===scope &&
+      hasScope(sessionId,scope);
+    const gate={turn:null,allowed:false};
+    const hostRefresh=typeof scopedPrompt.context==='function';
+    if(root.get?.('sessionQuery')&&root.get?.('workspaceRegistry'))tools.push(historyTool(historyAccess,agent,scope,currentScope));
+    const disposers=tools.map(tool=>scopedTools.register({...tool,execute(args,exec){
+      if(!currentScope()||!ownerTurn(agent))throw Error('Memory unavailable outside the bound owner turn.');
+      return tool.execute(args,exec);
+    }}));
+    disposers.push((hostRefresh?scopedPrompt.context.bind(scopedPrompt):scopedPrompt.section.bind(scopedPrompt))({
+      required:true,
       name: 'vox-memory',
       order: 900,
       text: () => {
+        if(!currentScope()||!(hostRefresh?gate.allowed:ownerTurn(agent)))return '';
         const boundary = turnBoundary(root, agent.session);
         const turn = boundary?.lastTurn ?? -1;
         if (cachedTurn !== turn) {
@@ -116,21 +143,17 @@ export async function apply(root, rawConfig = {}) {
       },
       interpolate: false,
     }));
-    attachments.set(sessionId, {scope, disposers});
+    attachments.set(sessionId, {scope, disposers,gate,currentScope});
   }
 
   async function consider(agent, {preset} = {}) {
     if (disposed) return;
     const sessionId = String(agent.id);
     const currentPreset = sessionPreset(agent, preset);
-    const allowsPreset = config.presetBindings.includes(currentPreset);
+    const allowsPreset = currentPreset==='vox-companion' && config.presetBindings.includes(currentPreset);
+    if(!allowsPreset){detach(sessionId);return;} // preserve old bindings as dormant data, not permissions
     const existing = engine.bindingFor(sessionId);
     if (existing) {
-      if (existing.source === 'preset' && existing.scope === PERSONAL_SCOPE && !allowsPreset) {
-        await engine.unbindSession(sessionId);
-        detach(sessionId);
-        return;
-      }
       attach(agent, existing);
       return;
     }
@@ -184,12 +207,14 @@ export async function apply(root, rawConfig = {}) {
         const action = (words.shift() || 'help').toLowerCase();
         const rest = String(rawInput ?? '').trim().slice(action.length).trim();
         try {
+          if(sessionPreset(agent)!=='vox-companion'||!attachments.has(sessionId)||root.get?.('invocation')?.peer?.principal?.kind!=='owner') return {kind:'error',text:'Owner identity is unavailable here. Use Settings → 小紫记忆 inside your owner client.'};
           if (action === 'help' || action === '') return {kind: 'success', text: commandHelp()};
           if (action === 'bind') {
             const scope = rest;
             if (!scope) return {kind: 'error', text: 'Usage: /vox-memory bind personal | workspace:<id>'};
-            const binding = await engine.bindSession(sessionId, scope, {source: 'user'});
-            if (agent) attach(agent, binding);
+            if(scope!=='personal'&&!root.get?.('workspaceRegistry')?.list().some(w=>scope==='workspace:'+encodeURIComponent(w.id)&&w.sessionIds.includes(sessionId)))return {kind:'error',text:'Not a member of that workspace.'};
+            await bindFromSettings(sessionId,scope);
+            const binding = engine.bindingFor(sessionId);
             return {kind: 'success', text: `This session now uses ${binding.scope}. Existing memories were not copied.`};
           }
           const binding = engine.bindingFor(sessionId);
@@ -309,7 +334,7 @@ export async function apply(root, rawConfig = {}) {
     const writes = await engine.listWrites({state: 'queued'});
     for (const write of writes) {
       if (write.source?.sessionId !== sessionId || write.source?.turn !== turn) continue;
-      if (reasonCompleted(reason)) {
+      if (reasonCompleted(reason)&&hasScope(sessionId,write.scope)&&attachments.get(sessionId)?.scope===write.scope&&engine.bindingFor(sessionId)?.scope===write.scope) {
         await engine.completeWrite(write.id);
       } else {
         await engine.discardWrite(write.id);
@@ -327,15 +352,17 @@ export async function apply(root, rawConfig = {}) {
       if (!sessionId || !Number.isInteger(turn)) continue;
       let events;
       try {
-        const live = root.agents.get(sessionId)?.session.snapshotEvents();
-        if (live) events = live;
-        else if (query?.readSession) events = (await query.readSession(sessionId)).events;
+        const live=root.agents.get(sessionId)?.session;
+        const snap=live?{session:live.header,events:live.snapshotEvents()}:await query?.readSession?.(sessionId);
+        if(!snap)continue;
+        if(snap.session.agentPreset!=='vox-companion'||!hasScope(sessionId,write.scope)||engine.bindingFor(sessionId)?.scope!==write.scope){await engine.discardWrite(write.id);continue}
+        events=snap.events;
       } catch (error) {
         logError(root, `reading session ${sessionId} for queued memory`, error);
       }
       if (!events) continue;
       const sourceEvent = events.find((event) => event.seq === write.source.seq && event.type === 'user/message');
-      if (!sourceEvent) {
+      if (!sourceEvent||!ownerUser(sourceEvent.data)||messageText(sourceEvent.data)!==write.source.quote||!learnUserStatement(write.source.quote)) {
         await engine.discardWrite(write.id);
         continue;
       }
@@ -346,12 +373,30 @@ export async function apply(root, rawConfig = {}) {
     }
   }
 
+  // RC.5 assembles system sections BEFORE the first user/message is appended.
+  // Read the trusted inbox source at pre-step; required runtime context is then
+  // refreshed by DSH before dispatch. Never borrow the previous turn's owner.
+  root.on('agent/pre-step',async ({agent,messages,turn,step},next)=>{
+    const binding=attachments.get(String(agent.id));if(!binding)return next();
+    if(!binding.currentScope())return {kind:'reject'};
+    const human=messages.filter(m=>m.source?.kind==='user');
+    const continuing=step>1&&binding.gate.turn===turn&&binding.gate.allowed;
+    binding.gate.allowed=human.length?human.every(ownerUser):continuing;
+    binding.gate.turn=turn;
+    // Private Xiaozi sessions can contain previously admitted personal context.
+    // Reject a non-owner's turn, rather than only hiding the newest injection.
+    return binding.gate.allowed?next():{kind:'reject'};
+  });
   root.on('agent/created', ({agent}) => {
     // This is a serial creation hook. Awaiting the binding and scoped
     // registration keeps the first user message from racing ahead of them.
     return consider(agent).catch((error) => logError(root, `binding agent ${agent.id}`, error));
   });
   root.on('agent-preset/selected', (sessionId, preset) => {
+    // A later switch back must not resurrect an interrupted Xiaozi write.
+    if(preset!=='vox-companion')enqueueEvent({sessionId,run:async()=>{
+      for(const w of await engine.listWrites({state:'queued'}))if(w.source?.sessionId===sessionId)await engine.discardWrite(w.id);
+    }},'discarding queued writes after preset change');
     const agent = root.agents.get(sessionId);
     if (agent) void consider(agent, {preset}).catch((error) => logError(root, `preset binding ${agent.id}`, error));
   });
@@ -361,11 +406,12 @@ export async function apply(root, rawConfig = {}) {
 
   root.on('session/event', (session, event) => {
     const sessionId = String(session.id);
-    if (!attachments.has(sessionId)) return;
+    const bound=attachments.get(sessionId);
+    if(!bound||session.header?.agentPreset!=='vox-companion')return;
     if (event.type === 'user/message') {
-      if (event.data?.source?.kind !== 'user') return;
+      if (!bound.currentScope()||!ownerUser(event.data)) return;
       const text = messageText(event.data);
-      const directive = parseRememberDirective(text);
+      const directive = learnUserStatement(text);
       if (!directive) return;
       const boundary = turnBoundary(root, session);
       if (!boundary || boundary.openTurnStartSeq === null) return;
@@ -373,12 +419,12 @@ export async function apply(root, rawConfig = {}) {
         sessionId,
         run: async () => {
           await engine.queueWrite({
-            scope: attachments.get(sessionId)?.scope ?? PERSONAL_SCOPE,
-            kind: 'fact',
+            scope: bound.scope,
+            kind: directive.kind,
             text: directive.text,
             source: {
               kind: 'user', sessionId, seq: event.seq, turn: boundary.lastTurn,
-              quote: text.slice(0, 4000),
+              quote: text, rule:directive.rule, ...(Number.isSafeInteger(event.time)?{observedAt:event.time}:{}),
             },
             idempotencyKey: `${sessionId}:${event.seq}:directive`,
           });
@@ -387,6 +433,7 @@ export async function apply(root, rawConfig = {}) {
       return;
     }
     if (event.type === 'turn/end') {
+      bound.gate.allowed=false;
       enqueueEvent({
         sessionId,
         run: async () => settleTurn(sessionId, event.data.turn, event.data.reason),
@@ -411,7 +458,7 @@ export async function apply(root, rawConfig = {}) {
     root.inject(['connection'], (connectionCtx) => {
       connectionCtx.effect(() => connectionCtx.connection.rpc.handle(
         MEMORY_RPC_CHANNEL,
-        createMemoryAdmin({engine}),
+        createMemoryAdmin({engine,historyAccess,organizer,bindScope:bindFromSettings}),
       ));
     });
   }

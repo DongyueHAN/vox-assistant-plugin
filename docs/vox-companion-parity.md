@@ -1,5 +1,29 @@
 # Vox Assistant 功能迁移验收矩阵（2026-12-24）
 
+## 当前工作树：实时朗读、原素材本地启动（2026-12-24）
+
+本轮基线为 `feature/plugin@067e833`，比较旧 `develop@256d864`。以下是最新变更，取代下方历史表中「只能读提交后的文字」「素材需要构建时内嵌」和「Windows/Mac 必须分别选择 client」的表述。长期记忆写入不在本轮范围。
+
+| 验收项 | 目前路径、证据、边界 |
+| --- | --- |
+| 原 token→分句→语音队列 | 真实安装的 RC.5 以隔离临时 profile 启动，原生 Session / AgentLoop 和真实事件总线连接原 Windows voice service。离线假 provider 在发出首个正文片段后被闸门卡住，只有旧分句器向假 TTS worker 下发第一句才允许生成后半句。两句按序、无重复，无 reasoning；错误播放回执不入历史，正确回执重复发送只入一次。假 ASR 与零样本帧验证协议，未合成声音；下发时间不是声卡首音延迟。 |
+| 所有权 / 重试 / 中途改写 | 用 requestId 对应已提交 user/message，匹配 agent 实例、turn、attempt、revision/index；过滤 stale、重复、工具参数与推理。音频未下发可撤回；已下发遇改写/废弃即停止，不成功记账。流分片缺失时等待 canonical commit 补齐。不保证已物理播出的字永远正确；保守模式等 commit。 |
+| 原形象/提示音/模型 | 本地忽略配置 `voice.local.json` 或 `VOX_STARTUP_CONFIG` 指向原资源；二进制、模型、图、提示音和机器私有配置均不进可打包文件列表。实测本机读到已校验的原图和 3 段 Windows 唤醒音；不代表进行过真人试听。缺少可选资源时保持中性 UI。启动方式见 [包 README](../packages/dsh-companion/README.md)。 |
+| 真机未验与范围 | 旧平台已接入的模型选择、工作台、日记、会话、私有单轮与真实 Windows ASR/TTS worker 路径保留。上轮的真人未开麦 Web UI 和 worker 回环属于历史证据，本轮未重做物理音频验收。Mac 有原平台源码/通用前端/独立配置；尚未完成 Apple Silicon 真机编译签名、桌面 broker 到设备全链路以及两端真人首音与打断延迟对比。不能据此宣布全平台已交付。 |
+
+复验（仓库根；仅第二行指定本机安装路径，所有 DSH 测试用临时独立 profile）：
+
+```text
+node --test packages/dsh-companion/test/*.test.mjs packages/dsh-memory/test/*.test.mjs tests/windows-duplex.test.mjs tests/speech-contract.test.mjs
+node packages/dsh-companion/test/manual/rc5-stream-proof.mjs "D:/DeepSeek Harness"
+node tools/windows/test-public-rules.mjs
+node scripts/check-development-source.mjs
+```
+
+从包目录执行 `npm pack --dry-run --offline --ignore-scripts --json` 可核对源代码包，不会发布。此树实测清单不含机器配置、素材、模型、worker 可执行文件。宿主 fixture 需要 Windows、已安装 RC.5 和本机开发运行时中的语音词典；不要把测试插件装入日用 profile。
+
+## 先前阶段的记录（以最新验收为准）
+
 依据 origin/develop 256d864，本地工作树基线 997e661275dfe571a8a5573d1e7d191c173733df。全部修改留在工作树，未 add、commit、push 或覆盖日用安装。**源码进入执行路径与真实设备验收是不同状态；以下不能作为全部功能已验收的声明。**
 
 | 旧功能/入口 | 新入口与实现 | 验证证据及剩余问题 |

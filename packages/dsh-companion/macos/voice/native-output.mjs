@@ -5,12 +5,12 @@ import {createInterface} from 'node:readline';
 
 // Executable is fixed by the bundle. No provider settings, PATH or chat data.
 const path=fileURLToPath(new URL('./native/xiaozi-playback',import.meta.url));
-export function defaultOutput(){
+export function defaultOutput(player=path){
   if(process.env.XIAOZI_OUTPUT)return process.env.XIAOZI_OUTPUT;
-  try{return lstatSync(path).isFile()?'cpal':'web'}catch{return 'web'}
+  try{return lstatSync(player).isFile()?'cpal':'web'}catch{return 'web'}
 }
-export function openOutput(mode,event,fault){
-  const proc=spawn(path,[mode==='silent'?'--session-silent':'--session'],{
+export function openOutput(mode,event,fault,player=path){
+  const proc=spawn(player,[mode==='silent'?'--session-silent':'--session'],{
     stdio:['pipe','pipe','ignore','pipe'],env:{PATH:'',XIAOZI_CONTROL:'fd3'}
   });
   const control=proc.stdio[3];

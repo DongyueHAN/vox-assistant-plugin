@@ -8,3 +8,6 @@ macos/voice/kws-wenetspeech/
 macos/voice/studio/
 macos/voice/native/
 client.local.js
+
+# Owner-only machine startup configuration; never distribute it.
+/voice.local.json

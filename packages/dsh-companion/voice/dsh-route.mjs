@@ -218,7 +218,7 @@ function routes(llm,clock=Date.now,catalogTimeoutMs=9000){
     dispose(){stopped=true;expire()}};
 }
 
-export function registerDshModelHost(webServer,llm,{mediaConfig=localMediaConfig,clock,catalogTimeoutMs=9000,voiceOptions={},journal,nativeReply,
+export function registerDshModelHost(webServer,llm,{mediaConfig=localMediaConfig,clock,catalogTimeoutMs=9000,voiceOptions={},journal,nativeReply,localMedia,
   typedLeaseMs=15000,typedLeaseMax=16,typedLeaseClock=()=>performance.now()}={}){
   const table=routes(llm,clock,catalogTimeoutMs),stop=[],typedAttempts=new Map(),typedLeases=new Map();
   const attemptKey=randomBytes(32);
@@ -423,6 +423,10 @@ export function registerDshModelHost(webServer,llm,{mediaConfig=localMediaConfig
           nativeErrors.has(e?.message)?e.message:'journal';
         return settle(503,{code});
       }finally{clearTimeout(timer);res.off('close',cancel);if(typedFlight===flight)typedFlight=null}
+    });
+    if(localMedia) route('local-media',(req,res)=>{
+      if(req.headers['sec-fetch-site']==='cross-site'||new URL(req.url,'http://127.0.0.1').search)return json(res,403,{code:'forbidden'});
+      return json(res,200,{media:localMedia()});
     });
     route('providers',(_req,res)=>json(res,200,{providers:table.providerRows()}));
     route('check',(req,res)=>{

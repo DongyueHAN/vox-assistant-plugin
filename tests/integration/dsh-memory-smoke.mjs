@@ -1,104 +1,46 @@
-/**
- * Opt-in smoke test against an installed DSH 0.3.0-rc.5.
- *
- *   $env:DSH_CLI = 'D:\...\dsh.cmd'
- *   pnpm test:integration
- *
- * It creates a disposable DSH_HOME, never touches the active profile, and
- * exercises two independent native Sessions with a deterministic mock model.
- */
-import {mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync} from 'node:fs';
+// Example: node tests/integration/dsh-memory-smoke.mjs "D:/DeepSeek Harness"
+// Launches the installed Windows RC.5 CLI in an isolated temporary profile.
+// No real model, microphone, speaker, credentials, network download or durable profile changes.
+import assert from 'node:assert/strict';
+import {mkdtempSync,existsSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {spawnSync} from 'node:child_process';
-
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const cli = process.env.DSH_CLI;
-if (!cli) {
-  console.log('SKIP: set DSH_CLI to the DSH launcher (dsh.cmd on Windows) to run this smoke test.');
-  process.exit(0);
-}
-
-const home = mkdtempSync(join(tmpdir(), 'vox-dsh-memory-smoke-'));
-const env = {...process.env, DSH_HOME: home};
-let passed = false;
-
-function run(args, extra = {}) {
-  const options = {
-    cwd: root,
-    env: {...env, ...extra.env},
-    encoding: 'utf8',
-    timeout: 120_000,
-  };
-  let result;
-  if (process.platform === 'win32') {
-    const quote = (arg) => /[\s"&|<>^()]/u.test(arg) ? `"${arg.replaceAll('"', '""')}"` : arg;
-    const command = [cli, ...args].map(quote).join(' ');
-    result = spawnSync(command, [], {...options, shell: true});
-  } else {
-    result = spawnSync(cli, args, options);
-  }
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(`dsh exited ${result.status}\n${result.stdout}\n${result.stderr}`);
-  }
-  return result;
-}
-
-function patchProfile() {
-  const profile = join(home, 'profiles', 'voxmemtest');
-  const packagePath = join(profile, 'package.json');
-  const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
-  for (const bundle of ['@vox/dsh-memory', '@vox/dsh-mock-llm']) {
-    if (!manifest.dsh.profile.bundles.includes(bundle)) manifest.dsh.profile.bundles.push(bundle);
-  }
-  writeFileSync(packagePath, JSON.stringify(manifest, null, 2));
-  writeFileSync(join(profile, 'cordis.patch.yml'), [
-    '- id: agent-default-model',
-    '  config:',
-    '    provider: vox-test',
-    '    model: mock',
-    '- id: vox-memory',
-    '  config:',
-    '    presetBindings:',
-    '      - null',
-    '',
+import {resolve,join} from 'node:path';
+import {spawn,spawnSync} from 'node:child_process';
+import {setTimeout as sleep} from 'node:timers/promises';
+import {createServer} from 'node:net';
+if(process.platform!=='win32'||!(process.argv[2]||process.env.DSH_INSTALL_DIR)){console.log('SKIP: pass Windows RC.5 installation directory or set DSH_INSTALL_DIR');process.exit(0)}
+const base=resolve(process.argv[2]||process.env.DSH_INSTALL_DIR), exe=join(base,'DeepSeek Harness.exe');
+assert.ok(existsSync(exe),'missing DSH executable');
+const cli=join(base,'resources','app.asar','dsh','node_modules','@deepseek-ai','dsh-desktop-host','lib','cli.js');
+const home=mkdtempSync(join(tmpdir(),'vox-rc5-memory-proof-'));
+const env={...process.env,DSH_HOME:home,ELECTRON_RUN_AS_NODE:'1',VOX_LOCAL_MEMORY_PROOF:'1'};
+for(const k of Object.keys(env))if(/(TOKEN|API_KEY|AUTHORIZATION|SECRET|PASSWORD)/i.test(k))delete env[k];
+const args=['--expose-internals',cli,'--profile','voxproof'];
+let child,logs='';
+try{
+  const init=spawnSync(exe,[...args,'--from-default-profile','web','--dump-config'],{cwd:home,env,windowsHide:true,encoding:'utf8',timeout:60000,maxBuffer:8e6});
+  if(init.status!==0)throw Error('Isolated profile init: '+String(init.stderr??init.error).slice(-700));
+  const fixture=new URL('./rc5-memory-fixture.mjs',import.meta.url).href;
+  const patch=join(home,'proof.patch.yml');
+  for(const phase of ['seed-v1','exercise','restart']){
+  writeFileSync(patch,[
+    '- insert:', ...(phase==='seed-v1'?[]:['    - id: vox-memory-local','      name: '+JSON.stringify(new URL('../../packages/dsh-memory/index.js',import.meta.url).href)]),'    - id: vox-proof','      name: '+JSON.stringify(fixture),
+    '    - id: preset-vox-memory-proof',"      name: '@deepseek-ai/dsh-agent-preset'",
+    '      config:', '        id: vox-companion', '        name: Xiaozi', '        plugins: []','    - id: preset-vox-ordinary-proof',"      name: '@deepseek-ai/dsh-agent-preset'",'      config:','        id: vox-ordinary-proof','        name: Ordinary','        plugins: []',
+    '- id: agent-default-model', '  config:', '    provider: vox-proof', '    model: mock','',
   ].join('\n'));
-}
-
-function finalText(stdout) {
-  for (const line of stdout.split(/\r?\n/).reverse()) {
-    if (!line.startsWith('{')) continue;
-    const event = JSON.parse(line);
-    if (event.type === 'final') return event.text;
+  const s=createServer();await new Promise(ok=>s.listen(0,'127.0.0.1',ok));const port=s.address().port;await new Promise(ok=>s.close(ok));
+  child=spawn(exe,[...args,'--patch',patch,'--port',String(port),'--no-open'],{cwd:home,env:{...env,VOX_PROOF_PORT:String(port),VOX_PROOF_PHASE:phase},windowsHide:true,stdio:['ignore','pipe','pipe']});
+  for(const io of [child.stdout,child.stderr])io.on('data',b=>{logs=(logs+b.toString()).slice(-5000)});
+  const deadline=Date.now()+60000, target=join(home,phase+'.json');
+  while(!existsSync(target)){if(Date.now()>deadline||child.exitCode!==null)throw Error('Host proof unavailable: '+logs.replace(/[?&]token=[^ &]+/gi,'[redacted]').slice(-2300));await sleep(100)}
+  const r=JSON.parse(readFileSync(target,'utf8'));if(!r.passed)throw Error(r.error??'proof failed');
+  console.log(JSON.stringify(r));
+  if(child.exitCode===null){const closed=new Promise(ok=>child.once('close',ok));child.kill();await closed;}child=undefined;
   }
-  return undefined;
-}
-
-try {
-  run(['--profile', 'voxmemtest', '--from-default-profile', 'headless', '--dump-config']);
-  run(['plugin', '--profile', 'voxmemtest', 'add', join(root, 'packages', 'dsh-memory')]);
-  run(['plugin', '--profile', 'voxmemtest', 'add', join(root, 'tests', 'support', 'dsh-mock-llm')]);
-  patchProfile();
-
-  const first = run(['--profile', 'voxmemtest', '--approval-policy', 'never', '--json', '记住：我不吃香菜']);
-  if (finalText(first.stdout) !== 'DIRECTIVE_ACCEPTED') {
-    throw new Error(`the first native turn did not complete as expected:\n${first.stdout}`);
-  }
-  const recordDirectory = join(home, 'storages', 'vox_memory', 'records');
-  if (!existsSync(recordDirectory)) throw new Error('the memory domain did not persist a record directory');
-
-  const second = run(['--profile', 'voxmemtest', '--approval-policy', 'never', '--json', '晚上吃什么好？']);
-  if (finalText(second.stdout) !== 'FACT_VISIBLE') {
-    throw new Error(`a fresh native Session did not receive the committed memory:\n${second.stdout}`);
-  }
-  passed = true;
-  console.log('PASS: explicit memory committed after turn/end and was visible to a new native Session.');
 } finally {
-  if (!passed && process.env.VOX_KEEP_TEST_HOME === '1') {
-    console.error(`Kept failed DSH_HOME for inspection: ${home}`);
-  } else {
-    rmSync(home, {recursive: true, force: true});
+  if(child&&child.exitCode===null&&child.signalCode===null){
+    const done=new Promise(ok=>child.once('close',ok));child.kill();await done;
   }
+  rmSync(home,{recursive:true,force:true,maxRetries:4,retryDelay:120});
 }

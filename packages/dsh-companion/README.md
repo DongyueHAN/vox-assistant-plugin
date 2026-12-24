@@ -1,23 +1,32 @@
-# 小紫陪伴入口
+# 小紫陪伴入口 · DSH 0.3.0-rc.5
 
-小紫的 DSH 原生 Agent 入口。这个包声明低风险的 `vox-companion` preset，并提供 `CompanionBridge`：它把一条文本消息交给 DSH 的 Session controller，监听已提交的 turn 结束事件，只返回最终 assistant 消息的 text block。
+小紫保留 `develop` 的桌面入口和语音状态机。DSH 原生 Agent 负责正常模式的模型与工具循环；插件不用第二套 AgentLoop。用 `/vox-chat 一句话` 可以单独诊断原生文本通道。
 
-## 已实现
+## 安装与卸载
 
-- `vox-companion` 是一个专用 Agent preset：只有小紫的人设，不挂载文件、终端、网络或工作区工具。Vox Memory 会在该 preset 的会话上按自己的作用域规则注册记忆工具。
-- `createConversation()` 要求 Session controller 用该 preset 创建会话；`sendText()` 走原生 Session 的 prompt admission；`cancel()` 走原生取消。
-- `ask()` 在提交之前监听该会话的 `session/event`，等待本次提交之后提交的 `turn/end`，不依赖容易在快速模型上竞态的 `whenIdle()`。它不返回 reasoning 或 tool result，也不把旧 turn 的回答当作新回答。
-- 桥拒绝非 `vox-companion` 会话、正在运行的会话、空输入及无法确认归属的会话。它没有 `ctx.llm` 直连或多个模型请求循环。
-- `VoiceTurnController` 用 utterance ID 去重；语音打断时先递增代次，再调用原生取消，并丢弃所有旧代次的迟到回答。连续快速说话时，已经开始的旧 turn 会被取消，尚未开始的中间话语被最新一句替换。它向音频界面发出 `interrupt`、`turn-start`、`answer`、`error`、`idle` 事件，自身不操作麦克风或扬声器。
-- `/vox-chat <一句话>` 是文字诊断入口：它在当前 DSH 进程里懒创建一个 `vox-companion` 会话，并通过同一个桥等待原生 turn 完成，返回最终回答。它不把问题发进命令所在的工作会话；会话映射只在当前进程存活，重启后重新创建。实际隔离 Web profile 的日志已确认该命令产生 `command/done: success`，独立会话记录 `agentPreset: vox-companion` 和 `turn/end: completed`。
-- 客户端入口由 `scripts/build-legacy-ui.mjs` 从旧 `platforms/windows/arch/renderer-src` 重新组装，经官方 `shell.overlay` slot 挂载；视觉、布局和面板代码来自旧 `VoxPurpleWidget`，只把旧固定演示语音控件隐藏。真实 DSH 页面已验证 `vox-purple` 挂载且可以展开；当前没有接回旧会话桥，所以面板会显示“未连接 DSH”。
+仓库统一使用 [一键启动](../../docs/一键启动.md)、[requirements](../../docs/requirements.md) 和 [一键卸载](../../docs/一键卸载.md)。两包联装有隔离 RC.5 的官方 manager 复验；日用 Desktop 须明确由用户选择。
 
-## 尚未接入
+## 怎样在本地启用原语音和素材
 
-语音和桌宠界面**不再用 DSH `speechToText`/`textToSpeech`、Windows `SpeechRecognitionEngine`、SAPI 或新写的 WinForms 画面代替**。此前那些临时实现已经撤销。旧桌宠 `renderer-src` 已重新挂入官方 slot；旧 ASR/TTS worker、通话协议、播放回执与会话桥仍未接回，所以现在只能看到旧 UI，不能用它说话或完成原生会话。正式资源图/提示音也仍按旧仓库的离线装配提供。
+1. 安装或加载这个**包目录**而不是仓库根：`packages/dsh-companion`。这是源码包，不含离线模型或已编译 worker。建议先用隔离 DSH profile，不要覆盖日用安装。
+2. 把本包的 `startup-config.example.json` 拷贝为 **`voice.local.json`**，将示例路径替换为本人已授权的本地绝对路径。也可以在启动 DSH 前设置 `VOX_STARTUP_CONFIG` 指向别处的配置文件（适合安装器会复制源码目录的情况）。不要提交或向他人分发这份私有文件。
+3. 重启对应 profile 的插件宿主，打开「小紫工作台」或悬浮小紫。仅查看 UI 不会开启麦克风或播放声音；选择模型和会话模式，再由本人开启通话或唤醒。
 
-`tests/support/dsh-mock-llm` 只是本地集成测试用的确定性模型适配器，不属于产品包。DSH 的具体创建与恢复行为在不同 profile 中可能不同；已核对的版本是 `0.3.0-rc.5`。
+| 配置项 | 指向什么 |
+| --- | --- |
+| `engineRoot` | 原平台离线装配的 voice 根目录，包含 `native/`、`asr/`、`kws-wenetspeech/`、`silero_vad.onnx`、`studio/`（ZipVoice、参考音、文字和 profile）。保留既有文件名；不要指向单个可执行文件。 |
+| `duplexHome` | 可选，Windows 原自然全双工的本地 Python 运行时与模型根（含 `Scripts/python.exe`、`models/`）。经典模式不需要；增强模式不可用时沿用原降级逻辑。 |
+| `renderAssets` | 可选，本机原素材目录：`portrait.webp`、`mark.webp`，以及本平台的 `wake-1.pcm` 至 `wake-3.pcm`（平铺，或在 `windows/` / `macos/` 内）。只配两张原图也可以。宿主按原件的尺寸、SHA-256 核验，失败时使用中性 UI，不会加载任意媒体。 |
+| `speechStream` | `live`（默认）：首句齐了就交给原 TTS，不等模型结束。`committed`：只朗读 DSH 已提交的无工具文本，换取更严格的内容确定性。 |
 
-## 2026-12-24 migration checkpoint
+四项都可省略；对应环境变量 `VOX_ENGINE_ROOT`、`VOX_DUPLEX_HOME`、`VOX_RENDER_ASSETS`、`VOX_SPEECH_STREAM` 的优先级高于文件。模型根不配时按旧逻辑在包内查找，缺模型时不可通话；无已授权素材时保留中性 UI。只选信任的本地装配目录，宿主会以当前用户权限启动其中的 worker。平台装配来源见仓库里的 `docs/windows-portable-rebuild.md` 和 `docs/macos-developer-assembly.md`。
 
-See [full parity matrix](../../docs/vox-companion-parity.md) for tested behavior, installation details, and unverified platform/UI/device items. Previous "unconnected voice" sections describe the earlier baseline, not the present worktree.
+## 语音、会话、回执的边界
+
+- 输入走原采集、VAD/KWS、ASR 状态机，不使用操作系统默认的朗读/听写来替代原 worker。经典/自然全双工、续说、打断和播放回执继续由旧 service 统一管理。
+- 原生模式：给专用 `vox-companion` preset 创建独立会话，按用户选择绑定该会话的模型。RC.5 的 `agent/assistant-stream` 通过本请求的 RPC ID、turn、attempt 与 revision 筛选，仅把可见文本交回原分句器。推理和工具参数不进朗读；不重复播放 durable commit。用户打断后清理旧代次并取消自己的原生请求。
+- 提前朗读无法预知模型后来要重试、改写或调用工具。尚未交给 worker 的草稿可撤回；已经下发的语音不能“收回”，此时停止这次播报，不把新回答拼到已播放部分，也不记为已确认对话。不能接受猜测性首句时使用 `committed`。打字模式始终以提交文本为准。
+- 授权的 Journal 只接受本次播放的正确回执。DSH 原生 Session 日志与“听过并确认的历史”并非一回事。显式选择的私有单轮保留旧的 model-only 兼容通道；原生失败不自动降级到直连。没有新增长期记忆存储机制。
+- 已跟踪的 `client.js` 是 Windows/macOS 通用的中性构建；原图及提示音按本地启动配置载入，不需要为换素材改源码或重新打包。执行 `node packages/dsh-companion/scripts/build-legacy-ui.mjs`（不带平台参数）重建通用版本。
+
+实测范围和复验命令见仓库的 [迁移验收矩阵](../../docs/vox-companion-parity.md)。**源码可运行、离线宿主验证、真人和跨平台发布是三个不同的结论。**

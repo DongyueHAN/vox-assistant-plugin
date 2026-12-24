@@ -49,11 +49,11 @@ function fakeAgent({id = 'session-companion', preset = 'vox-companion', reply = 
       idle = new Promise((resolve) => {
         resolveIdle = resolve;
       });
+      push('turn/start', {turn:1});
+      push('user/message',{role:'user',content:[{type:'text',text}],source:{kind:'user',rpcId:requestId}});
       return new Promise((resolve) => {
         setImmediate(() => {
           if (hang) return resolve();
-          push('turn/start', {turn: 1});
-          push('user/message', {role: 'user', content: [{type: 'text', text}], source: {kind: 'user'}});
           push('assistant/message', {
             turn: 1, step: 1,
             message: {role: 'assistant', content: [
@@ -245,4 +245,96 @@ test('native abort cancels the owned voice request once and never emits late out
   assert.equal(f.calls.cancel.length,1);
   f.ctx.emit('session/event',f.agent.session,{type:'assistant/message',seq:100,data:{message:{content:[{type:'text',text:'LATE'}]}}});
   assert.equal(emitted,0);
+});
+
+function streamHarness() {
+  const f=setup({hang:true}), {ctx,agent}=f;
+  const delivered=[],resets=[]; let req,captured,admitted;
+  const ready=new Promise(r=>{admitted=r});
+  ctx.sessionController.prompt=async(request)=>{req=request;agent.status='running';admitted();return {accepted:true}};
+  const durable=(type,data)=>{
+    f.push(type,data);ctx.emit('session/event',agent.session,agent.session.snapshotEvents().at(-1));
+  };
+  const start=(turn=1,id=req.requestId)=>{
+    durable('turn/start',{turn});
+    durable('user/message',{source:{kind:'user',rpcId:id},content:[{type:'text',text:'test'}]});
+  };
+  const frame=(data,subject=agent)=>ctx.emit('agent/assistant-stream',{agent:subject,frame:data});
+  const message=(content,turn=1,step=0)=>durable('assistant/message',{turn,step,message:{role:'assistant',content}});
+  const done=(turn=1)=>{agent._setIdle();durable('turn/end',{turn,reason:{kind:'completed'}})};
+  const ask=(options={})=>f.bridge.ask({sessionId:agent.id,text:'test',liveSpeech:true,
+    onText:(suffix,full)=>delivered.push([suffix,full]),
+    onRetract:()=>{resets.push(true);return true},...options});
+  let rev=0,index=0,id;
+  const open=(attempt,turn=1,step=0)=>{id=attempt;index=0;frame({type:'start',attemptId:id,revision:++rev,turn,step})};
+  const chunk=(c)=>frame({type:'chunk',attemptId:id,revision:++rev,index:index++,chunk:c});
+  const end=(outcome)=>frame({type:'end',attemptId:id,revision:++rev,index,outcome});
+  return {f,ready,start,frame,open,chunk,end,message,done,durable,ask,delivered,resets};
+}
+test('owned live chunks reach speech before commit; retry/other-agent/reasoning frames and duplicate indexes do not leak',async()=>{
+  const h=streamHarness(), pending=h.ask(); await h.ready;
+  h.open('not-owned',88);h.chunk({type:'text-delta',index:0,text:'foreign'});
+  h.start();h.open('ours');
+  h.frame({type:'chunk',attemptId:'ours',revision:400,index:0,chunk:{type:'text-delta',index:0,text:'foreign'}},{id:h.f.agent.id});
+  h.chunk({type:'block-start',index:0,blockType:'reasoning'});
+  h.chunk({type:'reasoning-delta',index:0,text:'reasoning'});
+  h.chunk({type:'text-delta',index:0,text:'mislabelled'});
+  h.chunk({type:'block-end',index:0,block:{type:'reasoning',text:'secret'}});
+  h.chunk({type:'text-delta',index:1,text:'第一句。'});
+  assert.deepEqual(h.delivered,[['第一句。','第一句。']]);
+  h.frame({type:'chunk',attemptId:'ours',revision:8,index:4,chunk:{type:'text-delta',index:1,text:'duplicate'}});
+  h.chunk({type:'text-delta',index:1,text:'下一句。'});
+  h.chunk({type:'block-end',index:1,block:{type:'text',text:'第一句。下一句。'}});
+  h.message([{type:'reasoning',text:'secret'},{type:'text',text:'第一句。下一句。'}]);
+  h.end({kind:'committed',eventType:'assistant/message',seq:3});h.done();
+  assert.equal((await pending).text,'第一句。下一句。');
+  assert.deepEqual(h.delivered.map(p=>p[0]),['第一句。','下一句。']);
+});
+test('a retry clears a reversible speech prefix; tool steps cannot blend into the next answer',async()=>{
+  const h=streamHarness(),pending=h.ask();await h.ready;
+  h.start();h.open('attempt-a');h.chunk({type:'text-delta',index:0,text:'abandoned'});
+  h.durable('assistant/attempt',{turn:1,step:0});h.end({kind:'committed',eventType:'assistant/attempt',seq:3});
+  h.open('attempt-b');h.chunk({type:'text-delta',index:0,text:'tool preface'});
+  h.chunk({type:'block-start',index:1,blockType:'tool-call'});
+  h.chunk({type:'tool-call-delta',index:1,name:'never-spoken',argumentsDelta:'hidden'});
+  h.message([{type:'text',text:'tool preface'},{type:'tool-call',name:'secret'}]);
+  h.end({kind:'committed',eventType:'assistant/message',seq:4});
+  h.open('answer',1,1);h.chunk({type:'block-end',index:0,block:{type:'text',text:'final'}});
+  assert.deepEqual(h.resets,[true,true]);h.message([{type:'text',text:'final'}],1,1);h.done();
+  assert.equal((await pending).text,'final');assert.equal(h.delivered.at(-1)[0],'final');
+});
+test('invalidating already scheduled audio stops the turn; no stale retries or final duplication',async()=>{
+  const h=streamHarness(),pending=h.ask({onRetract:()=>false});await h.ready;
+  h.start();h.open('attempt');h.chunk({type:'text-delta',index:0,text:'已开始朗读。'});
+  h.end({kind:'abandoned'});h.open('next');h.chunk({type:'text-delta',index:0,text:'错误重播'});
+  h.done();await assert.rejects(pending,e=>e.code==='STREAM_REPLACED');
+  assert.deepEqual(h.delivered.map(p=>p[0]),['已开始朗读。']);
+});
+test('a dropped chunk waits for a matching durable suffix; unowned end does not complete this request',async()=>{
+  const h=streamHarness(),pending=h.ask();await h.ready;h.start(99,'some-other-rpc');
+  h.open('not-mine',99);h.chunk({type:'text-delta',index:0,text:'wrong'});h.done(99);
+  h.start();h.open('right');h.chunk({type:'text-delta',index:0,text:'a'});
+  h.frame({type:'chunk',attemptId:'right',revision:400,index:5,chunk:{type:'text-delta',index:0,text:'out of order'}});
+  assert.deepEqual(h.delivered.map(p=>p[0]),['a']);
+  h.message([{type:'text',text:'abc'}]);h.done();assert.equal((await pending).text,'abc');
+  assert.deepEqual(h.delivered.map(p=>p[0]),['a','bc']);
+});
+test('live preview is disabled for the explicit committed-only policy',async()=>{
+  const h=streamHarness(),pending=h.ask({liveSpeech:false});await h.ready;
+  h.start();h.open('ignored');h.chunk({type:'text-delta',index:0,text:'not yet'});assert.equal(h.delivered.length,0);
+  h.message([{type:'text',text:'committed'}]);h.done();await pending;
+  assert.deepEqual(h.delivered.map(p=>p[0]),['committed']);
+});
+
+test('aborting a request cannot cancel a foreign active turn, even before admission returns',async()=>{
+  const f=setup({hang:true}), abort=new AbortController();
+  f.ctx.sessionController.prompt=async()=>{
+    f.agent.status='running';
+    f.push('turn/start',{turn:2});
+    f.push('user/message',{source:{kind:'user',rpcId:'someone-else'}});
+    return new Promise(()=>{});
+  };
+  const pending=f.bridge.ask({sessionId:f.agent.id,text:'hold',signal:abort.signal,cancelOnAbort:true});
+  await new Promise(ok=>setImmediate(ok));abort.abort();
+  await assert.rejects(pending,e=>e.code==='ABORTED');assert.equal(f.calls.cancel.length,0);
 });

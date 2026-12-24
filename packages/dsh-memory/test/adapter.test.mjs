@@ -37,6 +37,7 @@ function harness(config = {}) {
       turnBoundaryOf: (session) => boundaries.get(String(session.id)),
     },
     get(name) {
+      if (name === 'invocation') return {peer:{principal:{kind:'owner'}}};
       if (name === 'commands') return commandService;
       return undefined;
     },
@@ -124,7 +125,7 @@ function harness(config = {}) {
     await loaded;
   }
 
-  return {tables, commands, addAgent, created, startTurn, endTurn, command, start, dispose, root};
+  return {emit,tables, commands, addAgent, created, startTurn, endTurn, command, start, dispose, root};
 }
 
 function promptOf(registrations) {
@@ -143,7 +144,7 @@ test('adapter binds only allowed presets, registers scoped tools, and supplies p
   const worker = h.addAgent('s-worker', 'work');
   await h.created(companion.agent);
   await h.created(worker.agent);
-  assert.equal(companion.registrations.tools.length, 2);
+  assert.equal(companion.registrations.tools.length, 1);
   assert.ok(promptOf(companion.registrations).includes('Vox Memory') === false);
   assert.equal(worker.registrations.tools.length, 0);
   assert.equal(worker.registrations.prompts.length, 0);
@@ -153,11 +154,11 @@ test('adapter binds only allowed presets, registers scoped tools, and supplies p
 test('a directive is queued, committed only after a successful turn, and visible in a fresh Session', async () => {
   const h = harness();
   await h.start();
-  const first = h.addAgent('s-one', null);
+  const first = h.addAgent('s-one', 'vox-companion');
   await h.created(first.agent);
   const bind = await h.command(first.agent, 'bind personal');
   assert.equal(bind.kind, 'success');
-  assert.equal(first.registrations.tools.length, 2);
+  assert.equal(first.registrations.tools.length, 1);
 
   h.startTurn(first.agent, '记住：我不吃香菜', 1);
   await flush();
@@ -172,7 +173,7 @@ test('a directive is queued, committed only after a successful turn, and visible
   assert.equal(promptOf(first.registrations).includes('我不吃香菜'), true);
   await h.endTurn(first.agent, 2);
 
-  const second = h.addAgent('s-two', null);
+  const second = h.addAgent('s-two', 'vox-companion');
   await h.created(second.agent);
   await h.command(second.agent, 'bind personal');
   h.startTurn(second.agent, '晚上吃什么好？', 1);
@@ -184,7 +185,7 @@ test('a directive is queued, committed only after a successful turn, and visible
 test('an aborted turn discards its queued directive', async () => {
   const h = harness();
   await h.start();
-  const session = h.addAgent('s-abort', null);
+  const session = h.addAgent('s-abort', 'vox-companion');
   await h.created(session.agent);
   await h.command(session.agent, 'bind personal');
   h.startTurn(session.agent, '记住：我不会游泳', 1);
@@ -195,51 +196,37 @@ test('an aborted turn discards its queued directive', async () => {
   await h.dispose();
 });
 
-test('model proposals stay inactive until a user command confirms them; instructions cannot be proposed', async () => {
-  const h = harness();
-  await h.start();
-  const session = h.addAgent('s-tool', null);
-  await h.created(session.agent);
-  await h.command(session.agent, 'bind personal');
-  h.startTurn(session.agent, '帮我记住，我更喜欢无糖茶', 1);
-  await flush();
-  const remember = tool(session.registrations, 'vox_memory_remember');
-  const result = await remember.execute(
-    {text: '我更喜欢无糖茶', kind: 'preference'},
-    {callId: 'call-1', signal: new AbortController().signal, agent: session.agent},
-  );
-  assert.equal(result.status, 'pending_confirmation');
-  assert.equal([...h.tables.candidates.entries()][0][1].state, 'pending');
-  assert.equal([...h.tables.records.entries()].length, 0);
-  assert.equal(promptOf(session.registrations).includes('无糖茶'), false);
-  await assert.rejects(
-    () => remember.execute({text: '回答都用列表', kind: 'instruction'}, {callId: 'call-2', signal: new AbortController().signal, agent: session.agent}),
-    /only facts and preferences/u,
-  );
-
-  const confirmed = await h.command(session.agent, `confirm ${result.candidateId}`);
-  assert.equal(confirmed.kind, 'success');
-  assert.equal([...h.tables.records.entries()][0][1].state, 'active');
-  assert.equal(promptOf(session.registrations).includes('无糖茶'), false, 'confirmation during a turn is visible next turn');
-  await h.endTurn(session.agent, 1);
-  h.startTurn(session.agent, '下一轮', 2);
-  assert.match(promptOf(session.registrations), /无糖茶/u);
-  await h.endTurn(session.agent, 2);
+test('only Xiaozi owner words auto-promote, and no model-driven writes exist', async () => {
+  const h=harness();await h.start();const {agent,registrations}=h.addAgent('X','vox-companion');await h.created(agent);
+  assert.equal(tool(registrations,'vox_memory_remember'),undefined);
+  h.startTurn(agent,'我喜欢无糖茶');await h.endTurn(agent);const row=[...h.tables.records.entries()][0][1];
+  assert.equal(row.kind,'preference');assert.equal(row.source.quote,'我喜欢无糖茶');assert.equal(row.state,'active');
+  h.startTurn(agent,'以后回答简短一点',2);await h.endTurn(agent,2);assert.equal(h.tables.records.size,2);
   await h.dispose();
 });
 
-test('commands keep a work scope away from personal memory and require a bound scope', async () => {
-  const h = harness({presetBindings: ['vox-companion']});
-  await h.start();
-  const unbound = h.addAgent('s-unbound', 'work');
-  await h.created(unbound.agent);
-  assert.equal((await h.command(unbound.agent, 'list')).kind, 'error');
-  await h.command(unbound.agent, 'bind workspace:alpha');
-  assert.equal((await h.command(unbound.agent, 'add 发布日是周五')).kind, 'success');
-  assert.equal((await h.command(unbound.agent, 'bind personal')).kind, 'success');
-  await h.command(unbound.agent, 'add 我不吃香菜');
-  const preview = await h.command(unbound.agent, 'preview');
-  assert.match(preview.text, /我不吃香菜/u);
-  assert.doesNotMatch(preview.text, /发布日是周五/u);
+test('ordinary presets including legacy manual bindings cannot read, bind or learn', async () => {
+  const h=harness({presetBindings:[null,'work','vox-companion']});await h.start();
+  const {agent,registrations}=h.addAgent('W','work');await h.tables.bindings.put('W',{scope:'personal',source:'user'});
+  await h.created(agent);assert.equal(registrations.tools.length,0);assert.equal(registrations.prompts.length,0);
+  for(const cmd of ['bind personal','list','preview','add 机密'])assert.equal((await h.command(agent,cmd)).kind,'error');
+  h.startTurn(agent,'我喜欢无糖茶');await h.endTurn(agent);assert.equal(h.tables.writes.size,0);assert.equal(h.tables.records.size,0);
   await h.dispose();
+});
+
+test('owner proof is required for private slash commands',async()=>{
+  const h=harness();await h.start();const {agent}=h.addAgent('X','vox-companion');await h.created(agent);
+  const get=h.root.get;h.root.get=name=>name==='invocation'?undefined:get(name);
+  assert.equal((await h.command(agent,'list')).kind,'error');await h.dispose();
+});
+
+test('guest/automatic first step is rejected and workspace rebinding cannot reuse old conversation',async()=>{
+ const h=harness();const get=h.root.get;h.root.get=n=>n==='workspaceRegistry'?{list:()=>[{id:'A',sessionIds:['X']}]}:get(n);
+ await h.start();const {agent}=h.addAgent('X','vox-companion');await h.created(agent);
+ let modelSteps=0;await h.emit('agent/pre-step',{agent,messages:[{source:{kind:'user',principal:{kind:'guest'}}}],turn:1,step:1},()=>{modelSteps++});
+ await h.emit('agent/pre-step',{agent,messages:[{source:{kind:'runtime-context'}}],turn:2,step:1},()=>{modelSteps++});assert.equal(modelSteps,0);
+ await h.emit('agent/pre-step',{agent,messages:[{source:{kind:'user'}}],turn:3,step:1},()=>{modelSteps++});assert.equal(modelSteps,1);
+ assert.equal((await h.command(agent,'bind workspace:A')).kind,'success');
+ h.startTurn(agent,'我的母语是中文',3);await h.endTurn(agent,3);assert.equal([...h.tables.records.entries()][0][1].scope,'workspace:A');
+ assert.equal((await h.command(agent,'bind personal')).kind,'error');await h.dispose();
 });

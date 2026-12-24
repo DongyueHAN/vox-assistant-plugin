@@ -1,0 +1,6 @@
+{
+  "engineRoot": "D:/VoxLocal/runtime/voice",
+  "duplexHome": "D:/VoxLocal/natural-duplex",
+  "renderAssets": "D:/VoxLocal/ui-media",
+  "speechStream": "live"
+}

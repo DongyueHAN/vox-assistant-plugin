@@ -5,18 +5,19 @@ import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {providerSettings} from './provider-settings.mjs';
 export const LIVE='/dsh-purple-live/v1';
-const here=fileURLToPath(new URL('.',import.meta.url));
-const bin=join(here,'native');
-const asrDir=join(here,'asr'),vad=join(here,'silero_vad.onnx');
-const kwsDir=join(here,'kws-wenetspeech');
-const model=join(here,'studio/zipvoice'),ref=join(here,'studio/reference.wav');
 const encoder=['tokens.txt','encoder.int8.onnx','decoder.int8.onnx'];
 const complete=(dir,files)=>files.every(f=>existsSync(join(dir,f)));
 function readRequiredText(path){
  try{return readFileSync(path,'utf8').trim()}
  catch{return ''}
 }
-export function settings(env=process.env,{localTest=false,platform=process.platform,arch=process.arch,home=homedir()}={}){
+export function settings(env=process.env,{localTest=false,platform=process.platform,arch=process.arch,home=homedir(),engineRoot,duplexHome}={}){
+const here=engineRoot??fileURLToPath(new URL('.',import.meta.url));
+const bin=join(here,'native');
+const asrDir=join(here,'asr'),vad=join(here,'silero_vad.onnx');
+const kwsDir=join(here,'kws-wenetspeech');
+const model=join(here,'studio/zipvoice'),ref=join(here,'studio/reference.wav');
+
  const own=k=>typeof env[k]==='string'&&env[k].trim()||'';
  const provider=providerSettings(own,localTest);
  const history=resolve(own('PURPLE_HISTORY_DIR')||join(home,'AppData','Local','VoxDesk','History'));
@@ -41,5 +42,5 @@ export function settings(env=process.env,{localTest=false,platform=process.platf
   if(!localTest&&(!provider.endpoint||!provider.model||provider.deepseek&&!provider.key))return 'model-config';
   return '';
  }
- return {asr,kws,tts,history,...provider,health,asrHealth,wakeHealth:()=>wakeHealth()||ttsHealth()};
+ return {asr,kws,tts,duplexHome,englishWordsPath:join(model,'english-words.txt'),history,...provider,health,asrHealth,wakeHealth:()=>wakeHealth()||ttsHealth()};
 }

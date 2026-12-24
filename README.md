@@ -4,7 +4,16 @@ DSH（DeepSeek Harness）语音助手插件的双端开发源码。这里是**�
 
 ## DSH 原生插件改写（实施中）
 
-新的原生插件 workspace 位于 `packages/`：`packages/dsh-memory` 是可独立启用的显式长期记忆插件；`packages/dsh-companion` 是小紫的低风险 Agent preset 与原生 Session 桥。当前落点、验证边界，以及复用旧 ASR/TTS 与旧桌宠 renderer 的下一步见 [DSH 原生插件实施记录](docs/vox-native-plugin.md)。旧的 `platforms/` 是语音和桌宠 UI 的实现来源，尚未迁入新主路径。
+原生插件位于 `packages/`。`packages/dsh-companion` 把小紫前端和语音链路接到 DSH 原生 Agent/Session；`packages/dsh-memory` 为小紫提供按原文证据自动晋升的事实/偏好、owner 可编辑的记忆页、按需的授权历史回顾，以及只在手动确认后发生的一次模型整理。普通 DSH 会话不自动接入小紫的个人记忆。
+
+- [小紫记忆：使用方法](packages/dsh-memory/README.md) · [写入契约](docs/spec/memory-write-contract.md) · [RC.5 隔离验收与复现](docs/vox-memory-acceptance.md)
+- [Companion 迁移与语音验收边界](docs/vox-companion-parity.md) · [早期原生插件实施记录](docs/vox-native-plugin.md)
+
+## 安装 / 运行
+
+- [一键启动（Windows / RC.5）](docs/一键启动.md)：从固定依赖、模型配置、文本到可选原语音。
+- [运行 requirements](docs/requirements.md)：宿主、包管理器、ASR/TTS 资源、自然全双工 Python 锁定版本。
+- [一键卸载（保留记忆和会话）](docs/一键卸载.md) · [真实 RC.5 安装/卸载/重装验收](docs/vox-plugin-lifecycle-acceptance.md)
 
 ## 开发入口
 

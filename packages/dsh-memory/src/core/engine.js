@@ -17,6 +17,7 @@ import {
   revisionKey,
   stableId,
 } from './model.js';
+import {planBatch} from './organize.js';
 import {searchRecords} from './search.js';
 import {compileInjection} from './prompt.js';
 
@@ -42,7 +43,24 @@ export function createMemoryEngine({
   injectionChars = DEFAULT_INJECTION_CHARS,
 } = {}) {
   if (!tables) throw new TypeError('tables are required');
-  const {records, revisions, candidates, writes, bindings} = tables;
+  const {candidates, writes, bindings, maintenance, forgotten} = tables;
+  // One durable decision is the commit point. Until it is fully checkpointed
+  // all reads see its complete overlay, never a partially materialized batch.
+  function logical(name) {
+    const table=tables[name];
+    return {
+      get(k){return maintenance?.get('pending')?.rows.find(r=>r.table===name&&r.key===k)?.value??table.get(k)},
+      *entries(){const job=maintenance?.get('pending');if(!job){yield*table.entries();return}
+        const rows=new Map(table.entries());for(const r of job.rows)if(r.table===name)rows.set(r.key,r.value);yield*rows;},
+      put:(k,v)=>table.put(k,v),delete:k=>table.delete(k),
+    };
+  }
+  const records=logical('records'), revisions=logical('revisions');
+  async function checkpoint(){
+    const job=maintenance?.get('pending');if(!job)return;
+    for(const row of job.rows)await tables[row.table].put(row.key,clone(row.value));
+    await maintenance.delete('pending');
+  }
   let tail = Promise.resolve();
 
   function now() {
@@ -50,7 +68,8 @@ export function createMemoryEngine({
   }
 
   function serial(fn) {
-    const run = tail.then(fn, fn);
+    const guarded=async()=>{await checkpoint();return fn()};
+    const run = tail.then(guarded, guarded);
     tail = run.catch(() => {});
     return run;
   }
@@ -73,7 +92,7 @@ export function createMemoryEngine({
       state: 'active',
       revision: 1,
       promptEligible: promptEligible === true,
-      validFrom: at,
+      validFrom: Number.isSafeInteger(source?.observedAt) && source.observedAt>=0 && source.observedAt<=at ? source.observedAt : at,
       validTo: null,
       source: normalizeSource(source),
       candidateId,
@@ -136,8 +155,9 @@ export function createMemoryEngine({
     return undefined;
   }
 
-  async function correct(id, {text, source, promptEligible}) {
-    return serial(() => correctInternal(id, {text, source, promptEligible}));
+  function checkExpected(id,expected){if(expected!==undefined){const r=requireRecord(records,id);if(r.scope!==expected?.scope||r.revision!==expected?.revision)fail('STALE_SNAPSHOT','Memory changed; refresh and try again.')}}
+  async function correct(id, {text, source, promptEligible,expected}) {
+    return serial(() => {checkExpected(id,expected);return correctInternal(id, {text, source, promptEligible})});
   }
 
   async function correctInternal(id, {text, source, promptEligible, candidateId = null, writeId = null}) {
@@ -158,8 +178,9 @@ export function createMemoryEngine({
     }, {supersede: true});
   }
 
-  async function retract(id, {source}) {
+  async function retract(id, {source,expected}) {
     return serial(async () => {
+      checkExpected(id,expected);
       const current = requireRecord(records, id);
       if (current.state !== 'active') {
         fail('INVALID_TRANSITION', `memory ${id} is ${current.state}; only an active memory can be retracted`);
@@ -185,6 +206,7 @@ export function createMemoryEngine({
     const linkedWrites = [...writes.entries()]
       .filter(([, w]) => w.targetId === id || w.memoryId === id)
       .map(([key]) => key);
+    for (const key of linkedWrites) await forgotten?.put(key,{deletedAt:now()});
     await records.delete(id);
     for (const key of doomedRevisions) await revisions.delete(key);
     for (const key of linkedCandidates) await candidates.delete(key);
@@ -192,8 +214,8 @@ export function createMemoryEngine({
     return current;
   }
 
-  async function forget(id) {
-    return serial(() => forgetInternal(id));
+  async function forget(id,expected) {
+    return serial(() => {checkExpected(id,expected);return forgetInternal(id)});
   }
 
   async function list({scope, state, kind} = {}) {
@@ -347,6 +369,7 @@ export function createMemoryEngine({
       const normalizedSource = normalizeSource(source);
       if (!idempotencyKey) fail('INVALID_INPUT', 'idempotencyKey is required');
       const id = stableId('write', idempotencyKey);
+      if(forgotten?.get(id)) return {id,state:'discarded'};
       const existing = writes.get(id);
       if (existing) return clone(existing);
       if (targetId !== null) {
@@ -479,13 +502,33 @@ export function createMemoryEngine({
       }
       for (const [id, write] of [...writes.entries()]) {
         if (scope !== undefined && write.scope !== scope) continue;
+        await forgotten?.put(id,{deletedAt:now()});
         await writes.delete(id);
       }
       return count;
     });
   }
 
+  async function applyOrganization(scope,snapshot,plan,signal){
+    assertScope(scope);
+    return serial(async()=>{
+      signal?.throwIfAborted();
+      const current=activeForScopeSync(scope).filter(r=>r.kind!=='instruction');
+      const revisions=new Map(current.map(r=>[r.id,r.revision]));
+      if(snapshot.length!==current.length||snapshot.some(r=>r.scope!==scope||revisions.get(r.id)!==r.revision))
+        fail('STALE_SNAPSHOT','Memory changed during organization. No changes made.');
+      const {rows,unresolved,changed}=planBatch(current,plan,now());
+      if(!rows.length)return {changed,unresolved,checkpointPending:false};
+      if(!maintenance)fail('UNAVAILABLE','No durable maintenance store.');
+      signal?.throwIfAborted();
+      await maintenance.put('pending',{scope,rows}); // atomic logical commit
+      try{await checkpoint();return {changed,unresolved,checkpointPending:false}}
+      catch{return {changed,unresolved,checkpointPending:true}}
+    });
+  }
+
   return {
+    recover:()=>serial(async()=>{}), applyOrganization,
     remember,
     correct,
     retract,

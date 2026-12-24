@@ -562,6 +562,14 @@ export function makeVoiceService({outputMode=defaultOutput(),outputFactory=openO
         fillSpeech(h);
         pump();
       }
+      // Captions and the old sentence buffer are reversible until synthesis starts.
+      // After that point do not glue a retry/tool answer onto audible speculative text.
+      feed.reset=()=>{
+        if(closed||activity!==h||h.controller.signal.aborted||h.hasAudio||job?.turn===h.id)return false;
+        h.segments.length=0;h.speechBuffer='';h.text='';
+        send('caption',{turn:h.id,text:'',...(protocol?{playbackId:h.playbackId}:{})});
+        return true;
+      };
       modelTimer=later(()=>brokenTurn(h,'model-timeout'),turnMs);
       try{
         if(echo){

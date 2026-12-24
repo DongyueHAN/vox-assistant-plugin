@@ -2,6 +2,8 @@ const runtime = process.platform==='darwin' ? '../macos/voice/' : '../voice/';
 const {settings} = await import(runtime+'settings.mjs');
 const {registerDshModelHost} = await import(runtime+'dsh-route.mjs');
 const {createSafeVoiceJournal} = await import(runtime+'safe-journal.mjs');
+import {readStartup,readOriginalMedia} from './local-startup.js';
+import {join} from 'node:path';
 import {privateWorkIntent} from './voice-gate.js';
 import {turnCompleted} from './bridge.js';
 
@@ -9,12 +11,14 @@ import {turnCompleted} from './bridge.js';
 // history file remains a dormant compatibility module, not a second store.
 const noVoiceHistory = () => ({add() {}, close() {}});
 const DEFAULT_TURN_TIMEOUT_MS = 180_000;
+const boundedText=(text,limit)=>text.slice(0,limit).replace(/[\uD800-\uDBFF]$/u,'');
 
-function mediaConfig(env) {
+function mediaConfig(env,startup={}) {
   // localTest skips the legacy provider/API-key checks. The only model turn is
   // the native DSH agent driven by CompanionBridge; settings still validates
   // the real local worker/model paths and exposes the same health codes.
-  const media = settings(env, {localTest: true});
+  if(startup.invalid)return {health:()=> 'asr-config',wakeHealth:()=> 'wake-config'};
+  const media = settings(env, {localTest: true,engineRoot:startup.engineRoot,duplexHome:startup.duplexHome});
   return {
     ...media,
     model: 'DSH 小紫',
@@ -26,6 +30,7 @@ function mediaConfig(env) {
 }
 
 function bridgeFailure(error) {
+  if (error?.code === 'STREAM_REPLACED') return Error('model-stream');
   if (error?.code === 'TIMEOUT') return Error('model-timeout');
   // The old service's error vocabulary has no native bridge-specific code.
   // Keep credentials/route internals out of the renderer and classify all
@@ -41,7 +46,7 @@ function bridgeFailure(error) {
  * native DSH conversation via CompanionBridge. The old service keeps owning
  * microphone, ASR/TTS workers, barge-in, playback receipts and wake state.
  */
-export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_TURN_TIMEOUT_MS} = {}) {
+export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_TURN_TIMEOUT_MS, startup={}} = {}) {
   async function ensureSession(state, route) {
     if (state.sessionId) return state.sessionId;
     if (!state.creating) {
@@ -88,10 +93,15 @@ export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_
         waitForIdle: true,
         cancelOnAbort: true,
         timeoutMs: turnMs,
+        liveSpeech: mode === 'voice' && (startup.speechStream ?? env.VOX_SPEECH_STREAM) !== 'committed',
+        onRetract() {
+          if (!write.reset?.()) return false;
+          streamed=''; return true;
+        },
         onText(fragment, full) {
           if (askSignal.aborted) return;
           try {
-            const bounded = full.slice(0,limit);
+            const bounded = boundedText(full,limit);
             const suffix=bounded.slice(streamed.length);
             streamed=bounded;
             if(suffix)write(suffix,bounded);
@@ -110,10 +120,10 @@ export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_
       if (!streamed.trim() && result.text) {
         // Some adapters only publish a committed assistant message. Preserve
         // the final-text path even when the streaming event is unavailable.
-        streamed = result.text.slice(0,limit);
+        streamed = boundedText(result.text,limit);
         write(streamed, streamed);
       }
-      return result.text.slice(0,limit);
+      return boundedText(result.text,limit);
     } catch (error) {
       if (error?.code === 'SESSION_UNAVAILABLE') state.sessionId = null;
       if (writeError) throw writeError;
@@ -126,10 +136,10 @@ export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_
 
   return {
     configureWake() {
-      return mediaConfig(env);
+      return mediaConfig(env,startup);
     },
     configureSession() {
-      return mediaConfig(env);
+      return mediaConfig(env,startup);
     },
     reply,
     createHistory: noVoiceHistory,
@@ -145,16 +155,21 @@ export function installVoiceHost(ctx, {bridge, env = process.env, turnMs} = {}) 
   if (!ctx.webServer?.registerUpgrade || !ctx.webServer?.register) {
     throw Error('DSH webServer is required for the voice host');
   }
-  const options = createVoiceOptions(bridge, {env, turnMs});
+  let startup;
+  try { startup=readStartup(env); } catch { startup={invalid:true}; console.warn('[vox-companion] invalid local startup config; audio disabled'); }
+  let media=null;
+  try { media=readOriginalMedia(startup.renderAssets); } catch { console.warn('[vox-companion] local artwork/cues failed verification; using neutral UI'); }
+  const options = createVoiceOptions(bridge, {env, turnMs, startup});
   const journal = createSafeVoiceJournal(ctx);
   let route;
   let off;
   try {
     route = registerDshModelHost(ctx.webServer, ctx.llm, {
       journal,
+      localMedia:()=>media,
       nativeReply: options.reply,
-      voiceOptions: {createHistory: options.createHistory, turnMs: options.turnMs},
-      mediaConfig: () => settings(env,{localTest:true}),
+      voiceOptions: {createHistory: options.createHistory, turnMs: options.turnMs,...macOutput(startup)},
+      mediaConfig: () => mediaConfig(env,startup),
     });
     off = ctx.on('llm/adapters-updated', () => route.refresh());
   } catch (error) {
@@ -165,4 +180,10 @@ export function installVoiceHost(ctx, {bridge, env = process.env, turnMs} = {}) 
   return {dispose(){off?.();route.dispose();void journal.close().catch(() => {});}};
 }
 
+const macAudio=process.platform==='darwin' ? await import('../macos/voice/native-output.mjs') : null;
+function macOutput(startup) {
+  if(!macAudio||!startup.engineRoot)return {};
+  const player=join(startup.engineRoot,'native','xiaozi-playback');
+  return {outputMode:macAudio.defaultOutput(player),outputFactory:(mode,event,fault)=>macAudio.openOutput(mode,event,fault,player)};
+}
 export {mediaConfig};

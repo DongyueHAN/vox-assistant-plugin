@@ -5,19 +5,21 @@ import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {providerSettings} from './provider-settings.mjs';
 export const LIVE='/dsh-purple-live/v1';
-const here=fileURLToPath(new URL('.',import.meta.url));
+const encoder=['tokens.txt','encoder.int8.onnx','decoder.int8.onnx'];
+const complete=(dir,files)=>files.every(f=>existsSync(join(dir,f)));
+export function settings(env=process.env,{localTest=false,platform=process.platform,arch=process.arch,home=homedir(),engineRoot,duplexHome}={}){
+const here=engineRoot??fileURLToPath(new URL('.',import.meta.url));
 const bin=join(here,'native');
 const asrDir=join(here,'asr'),vad=join(here,'silero_vad.onnx');
 const kwsDir=join(here,'kws-wenetspeech');
 const model=join(here,'studio/zipvoice'),ref=join(here,'studio/reference.wav');
-const encoder=['tokens.txt','encoder.int8.onnx','decoder.int8.onnx'];
-const complete=(dir,files)=>files.every(f=>existsSync(join(dir,f)));
-export function settings(env=process.env,{localTest=false,platform=process.platform,arch=process.arch,home=homedir()}={}){
+
  const own=k=>typeof env[k]==='string'&&env[k].trim()||'';
  const provider=providerSettings(own,localTest);
  const history=resolve(own('PURPLE_HISTORY_DIR')||join(home,'Library','Application Support','VoxDesk','小紫语音文字记录'));
- const profile=readFileSync(join(here,'studio/profile.json'),'utf8').trim();
- const transcript=readFileSync(join(here,'studio/reference.txt'),'utf8').trim();
+ const text=f=>{try{return readFileSync(join(here,'studio',f),'utf8').trim()}catch{return ''}};
+ const profile=text('profile.json');
+ const transcript=text('reference.txt');
  const ears=join(bin,'xiaoziears');
  const sense=existsSync(join(asrDir,'model.int8.onnx'));
  const asr={native:true,role:'asr',script:ears,args:[sense?'sense':'asr',asrDir,vad]};
@@ -35,9 +37,9 @@ export function settings(env=process.env,{localTest=false,platform=process.platf
  const wakeHealth=()=>shared()||(!complete(kwsDir,[...encoder,'joiner.int8.onnx','keywords.txt'])?'wake-config':'');
  function health(){
   const err=asrHealth();if(err)return err;
-  if(!existsSync(tts.script)||!existsSync(ref)||!transcript||!complete(model,[...encoder,'lexicon.txt','vocos_24khz.onnx']))return 'tts-config';
+  if(!existsSync(tts.script)||!existsSync(ref)||!transcript||!profile||!complete(model,[...encoder,'lexicon.txt','vocos_24khz.onnx']))return 'tts-config';
   if(!localTest&&(!provider.endpoint||!provider.model||provider.deepseek&&!provider.key))return 'model-config';
   return '';
  }
- return {asr,kws,tts,history,...provider,health,asrHealth,wakeHealth};
+ return {asr,kws,tts,duplexHome,englishWordsPath:join(model,'english-words.txt'),history,...provider,health,asrHealth,wakeHealth};
 }

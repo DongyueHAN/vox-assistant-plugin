@@ -54,7 +54,7 @@ function setup(replies = ['你好呀']) {
             emit('session/event', session, event);
           };
           push('turn/start', {turn});
-          push('user/message', {role: 'user', content: request.content, source: {kind: 'user'}});
+          push('user/message', {role: 'user', content: request.content, source: {kind: 'user',rpcId:request.requestId}});
           push('assistant/message', {turn, step: 1, message: {role: 'assistant', content: [{type: 'text', text}]}});
           push('turn/end', {turn, reason: {kind: 'completed'}});
           agent.status = 'idle';

@@ -33,7 +33,7 @@ export function memoryTables() {
     revisions: memoryTable(),
     candidates: memoryTable(),
     writes: memoryTable(),
-    bindings: memoryTable(),
+    bindings: memoryTable(), runs: memoryTable(), grants: memoryTable(), maintenance: memoryTable(), forgotten: memoryTable(),
   };
 }
 

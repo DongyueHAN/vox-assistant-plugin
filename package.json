@@ -7,6 +7,11 @@
   "scripts": {
     "build:legacy-ui": "node packages/dsh-companion/scripts/build-legacy-ui.mjs",
     "test": "node --test packages/dsh-memory/test/*.test.mjs packages/dsh-companion/test/*.test.mjs",
-    "test:integration": "node tests/integration/dsh-memory-smoke.mjs"
+    "test:integration": "node tests/integration/dsh-memory-smoke.mjs",
+    "vox:check": "node scripts/vox-dsh.mjs check",
+    "vox:install": "node scripts/vox-dsh.mjs install",
+    "vox:start": "node scripts/vox-dsh.mjs start",
+    "vox:uninstall": "node scripts/vox-dsh.mjs uninstall",
+    "test:lifecycle": "node tests/integration/rc5-lifecycle-probe.mjs"
   }
 }

@@ -62,7 +62,8 @@ export const memoryBindingSchema = z.object({
 
 export const memoryDomainSpec = {
   name: 'vox_memory',
-  version: 1,
+  version: 2,
+  compatibleVersions: [1],
   layout: 'per-record',
   tables: {
     records: {valueSchema: memoryRecordSchema},
@@ -70,5 +71,9 @@ export const memoryDomainSpec = {
     candidates: {valueSchema: memoryCandidateSchema},
     writes: {valueSchema: memoryWriteSchema},
     bindings: {valueSchema: memoryBindingSchema},
+    runs: {valueSchema:z.object({scope:z.string(),startedAt:timestamp}).strict()},
+    grants: {valueSchema: z.object({scope:z.string(), sourceId:z.string(), workspace:z.string().nullable(), cwd:z.string().nullable(), grantedAt:timestamp}).strict()},
+    maintenance: {valueSchema: z.object({scope:z.string(), rows:z.array(z.object({table:z.enum(['records','revisions']), key:z.string(), value:memoryRecordSchema}).strict())}).strict()},
+    forgotten: {valueSchema:z.object({deletedAt:timestamp}).strict()},
   },
 };

@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {makeSpeechPreview} from './speech-preview.js';
 
 export class CompanionBridgeError extends Error {
   constructor(code, message) {
@@ -90,16 +91,16 @@ export class CompanionBridge {
     return {accepted: result?.accepted !== false};
   }
 
-  _waitForTurnEnd(agent, {startSeq, timeoutMs, signal, onCommitted}) {
+  _waitForTurnEnd(agent, {startSeq, timeoutMs, signal, ownsTurn, preview, onCommitted}) {
     return new Promise((resolve, reject) => {
       let settled = false;
-      let off = () => {};
+      const offs = [];
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
-        off();
+        for (const dispose of offs) dispose();
         fn(value);
       };
       const onAbort = () => finish(reject, new CompanionBridgeError('ABORTED', 'waiting for the companion turn was aborted'));
@@ -113,35 +114,46 @@ export class CompanionBridge {
         return;
       }
       signal?.addEventListener('abort', onAbort, {once: true});
-      off = this.ctx.on('session/event', (session, event) => {
+      if (preview) offs.push(this.ctx.on('agent/assistant-stream', ({agent:subject,frame}) => {
+        if (settled || signal?.aborted || subject !== agent || this.ctx.agents.get(agent.id) !== agent) return;
+        try { preview.frame(frame); } catch (error) { finish(reject,error); }
+      }));
+      offs.push(this.ctx.on('session/event', (session, event) => {
         if (String(session.id) !== String(agent.id) || event.seq <= startSeq) return;
-        if (event.type === 'assistant/message') {
-          try { onCommitted?.(event); } catch (error) { finish(reject, error); }
-        }
-        if (event.type === 'turn/end') finish(resolve, event);
-      });
+        if (settled || signal?.aborted || !['assistant/attempt','assistant/message','turn/end'].includes(event.type)) return;
+        if (!ownsTurn(event.data?.turn)) return;
+        try {
+          if (event.type === 'assistant/attempt') preview?.failed(event.data.turn,event.data.step);
+          if (event.type === 'assistant/message') onCommitted?.(event);
+          if (event.type === 'turn/end') finish(resolve,event);
+        } catch (error) { finish(reject,error); }
+      }));
     });
   }
 
   /**
    * Submit exactly one text turn and wait for DSH's committed turn boundary.
-   * Only text blocks from committed assistant messages are returned. Reasoning
-   * and tool results are never spoken by this bridge.
+   * Durable text is the result. Optional live speech is strictly request-bound;
+   * a retry or replacement can retract only speech not yet sent to the worker.
    */
-  async ask({sessionId, text, timeoutMs = this.timeoutMs, signal, requestId = randomUUID(), onText, historyContext, waitForIdle = false, cancelOnAbort = false}) {
+  async ask({sessionId, text, timeoutMs = this.timeoutMs, signal, requestId = randomUUID(), onText, liveSpeech = false, onRetract, historyContext, waitForIdle = false, cancelOnAbort = false}) {
     if (this.inFlight.has(sessionId)) throw new CompanionBridgeError('BUSY', 'companion bridge turn already in progress');
     this.inFlight.add(sessionId);
-    let agent, submitted, ended, offHistory;
+    let agent, submitted, ended, offHistory, ownerRunIsActive=()=>false;
     const localAbort = new AbortController();
     const waitSignal = signal ? AbortSignal.any([signal, localAbort.signal]) : localAbort.signal;
     let spoken = '';
     const isAnswer = (event) => !Array.isArray(event.data?.message?.content)
       || !event.data.message.content.some(part => part?.type === 'tool-call');
-    // Speculative provider chunks may be abandoned or followed by a tool.
-    // Only committed text-only steps can be emitted for irreversible speech.
+    const retract = () => {
+      if (!spoken) return;
+      if (!onRetract?.()) throw new CompanionBridgeError('STREAM_REPLACED','audio already scheduled; stop this turn');
+      spoken='';
+    };
     const emit = (full) => {
-      if (!onText || waitSignal.aborted || !full || full === spoken) return;
-      if (!full.startsWith(spoken)) throw new CompanionBridgeError('STREAM_REPLACED', 'committed speech changed after publication');
+      if (!onText || waitSignal.aborted || full === spoken) return;
+      if (!full.startsWith(spoken)) retract();
+      if (!full) return;
       const suffix = full.slice(spoken.length);
       spoken = full;
       if (suffix) onText(suffix, full);
@@ -150,21 +162,52 @@ export class CompanionBridge {
       if (signal?.aborted) throw new CompanionBridgeError('ABORTED', 'companion turn was aborted');
       agent = await this._resolve(sessionId);
       if (agent.status !== 'idle') throw new CompanionBridgeError('BUSY', 'the companion session is already running a turn; cancel it before sending');
-      const startSeq = agent.session.seq;
+      const startSeq = agent.session.snapshotEvents().at(-1)?.seq ?? -1;
       if (historyContext) {
         if (!agent.ctx?.systemPrompt?.context) throw new CompanionBridgeError('HISTORY_UNAVAILABLE','native scoped history context unavailable');
         offHistory=agent.ctx.systemPrompt.context({name:'vox-acknowledged-history',order:800,
           text:historyContext,interpolate:false});
       }
-      const owns=(event) => agent.session.snapshotEvents().some(row=>row.seq>startSeq &&
-        row.type==='user/message' && (row.data?.message?.source?.rpcId??row.data?.source?.rpcId)===requestId &&
-        (row.data?.turn===undefined||event.data?.turn===undefined||row.data.turn===event.data.turn));
+      let ownedTurn;
+      // user/message has no turn field on RC.5; associate it with its durable turn/start.
+      const ownsTurn = turn => {
+        if (!Number.isSafeInteger(turn)) return false;
+        if (ownedTurn !== undefined) return turn === ownedTurn;
+        let cursor;
+        for (const row of agent.session.snapshotEvents()) {
+          if (row.seq <= startSeq) continue;
+          if (row.type === 'turn/start') cursor=row.data.turn;
+          if (row.type !== 'user/message') continue;
+          const source=row.data?.message?.source ?? row.data?.source;
+          if (source?.kind === 'user' && source.rpcId === requestId) {
+            ownedTurn=row.data?.turn ?? cursor;
+            return ownedTurn === turn;
+          }
+        }
+        return false;
+      };
+      ownerRunIsActive = () => {
+        let current;
+        for (const row of agent.session.snapshotEvents()) {
+          if (row.seq <= startSeq) continue;
+          if (row.type === 'turn/start') current=row.data?.turn;
+          if (row.type === 'turn/end' && row.data?.turn === current) current=undefined;
+        }
+        return ownsTurn(current);
+      };
+      const preview = liveSpeech && onText ? makeSpeechPreview({ownsTurn,publish:emit,retract}) : null;
       ended = this._waitForTurnEnd(agent, {
-        startSeq, timeoutMs, signal: waitSignal,
-        onCommitted(event) { if (owns(event) && isAnswer(event)) emit(assistantText(event)); },
+        startSeq, timeoutMs, signal: waitSignal, ownsTurn, preview,
+        onCommitted(event) {
+          if (isAnswer(event)) emit(assistantText(event));
+          else preview?.failed(event.data.turn,event.data.step);
+        },
       });
       ended.catch(() => {});
-      submitted = await this.sendText({sessionId, text, requestId, signal: waitSignal});
+      const admission=this.sendText({sessionId, text, requestId, signal: waitSignal});
+      // Surface cancellation/timeout while a controller is still awaiting admission.
+      // A successful turn/end must still wait for the admission receipt.
+      submitted=await Promise.race([admission,ended.then(()=>admission)]);
       const end = await ended;
       const events = agent.session.snapshotEvents().filter((event) => event.seq > startSeq);
       const turn = end.data?.turn;
@@ -178,7 +221,7 @@ export class CompanionBridge {
       const segment = events.filter((event) => event.seq >= startAt && event.seq <= end.seq);
       const ids = segment.filter(event => event.type === 'user/message')
         .map(event => event.data?.message?.source?.rpcId ?? event.data?.source?.rpcId).filter(Boolean);
-      if (ids.length && !ids.includes(requestId)) throw new CompanionBridgeError('WRONG_TURN', 'native turn did not belong to this request');
+      if (!ids.includes(requestId)) throw new CompanionBridgeError('WRONG_TURN', 'native turn did not belong to this request');
       const texts = segment.filter(event => event.type === 'assistant/message' && isAnswer(event))
         .map(assistantText).filter(Boolean);
       const textResult = texts.at(-1) ?? '';
@@ -189,7 +232,7 @@ export class CompanionBridge {
     } catch (error) {
       localAbort.abort();
       await ended?.catch(() => {});
-      if (cancelOnAbort && submitted && agent?.status === 'running') {
+      if (cancelOnAbort && agent?.status === 'running' && this.ctx.agents.get(sessionId) === agent && ownerRunIsActive()) {
         await this.cancel(sessionId).catch(() => {});
         // Cancellation must not leave audio teardown indefinitely blocked by
         // a broken adapter. Native Agent still owns its own cleanup.

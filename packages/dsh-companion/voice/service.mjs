@@ -21,8 +21,8 @@ import {isWorkQuery,sentenceParts,spoken,pronounceTerms} from './speech-text.mjs
 import {textHistory} from './history.mjs';
 
 const englishWordsPath=new URL('./studio/zipvoice/english-words.txt',import.meta.url);
-function loadEnglishWords(){
-  const lines=readFileSync(englishWordsPath,'utf8').trimEnd().split(/\r?\n/);
+function loadEnglishWords(dictionary=englishWordsPath){
+  const lines=readFileSync(dictionary,'utf8').trimEnd().split(/\r?\n/);
   if(!lines.every(word=>/^[a-z]+$/.test(word)))throw Error('tts-dictionary');
   const words=new Set(lines);
   // Match build-english.mjs: the generated table includes the 26 letters
@@ -100,7 +100,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       };
       const fault=e=>{if(aid===asrGeneration)fail(e)};
       if(requested&&wake==='off'){
-        duplex=senseEnabled()?options():null;
+        duplex=senseEnabled()?options(config.duplexHome):null;
         if(!duplex)send('duplex-mode',{mode:'classic'});
       }
       if(!duplex||!senseEnabled()||wake!=='off')return startWorker(config.asr,receive,fault);
@@ -477,6 +477,14 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         fillSpeech(h);
         pump();
       }
+      // Captions and the old sentence buffer are reversible until synthesis starts.
+      // After that point do not glue a retry/tool answer onto audible speculative text.
+      feed.reset=()=>{
+        if(closed||activity!==h||h.controller.signal.aborted||h.hasAudio||job?.turn===h.id)return false;
+        h.segments.length=0;h.speechBuffer='';h.text='';
+        send('caption',{turn:h.id,text:'',...(protocol?{playbackId:h.playbackId}:{})});
+        return true;
+      };
       modelTimer=later(()=>brokenTurn(h,'model-timeout'),turnMs);
       try{
         if(echo){
@@ -848,7 +856,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     function prepareSpeech(){
       // Do not load voice assets at plugin registration or on an unauthorized request.
       // Manual/wake setup must fail before starting workers if pronunciation is unavailable.
-      try{englishWords=loadEnglishWords();return true}
+      try{englishWords=loadEnglishWords(config.englishWordsPath);return true}
       catch{fail('tts-dictionary');return false}
     }
     function start(m){
