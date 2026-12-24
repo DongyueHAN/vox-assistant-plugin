@@ -89,8 +89,12 @@ export function apply(ctx){
    for(const [id,code] of saved.outcomes){const row=await status(id);assert.equal(row.code,code);assert.ok(['succeeded','failed','unknown','interrupted'].includes(row.phase))}
    const was=await status(saved.success);assert.equal(was.changed,6);assert.equal(was.unresolved.length,2);
    assert.equal((await ok('state')).records.length,5);
+   const recent=await ok('organization-status',{scope});
+   assert.equal(recent.active,false);assert.equal(recent.activeRequestId,null);assert.equal(recent.runs.length,10);
+   assert.ok(recent.runs.every(r=>r.scope===scope&&r.phase==='failed'));assert.deepEqual(recent.attention,[]);
+   assert.deepEqual((await ok('organization-status',{scope,requestId:saved.legacy})).attention,[]);
    const duplicate=await rpc('action',{type:'organize',manual:true,scope,provider,model,requestId:saved.success});assert.equal(duplicate.error.code,'ALREADY_REQUESTED');
-   return {passed:true,phase,ledgerSurvived:true,legacyStillUnknown:true,duplicateNoDispatch:calls===0,activeRecords:5};
+   return {passed:true,phase,ledgerSurvived:true,recentHistoryNotActive:true,legacyStillUnknown:true,duplicateNoDispatch:calls===0,activeRecords:5};
   }
   // The same actual DeepSeek Messages adapter used by the account provider,
   // but with a synthetic route, synthetic auth and a loopback-only endpoint.
@@ -114,6 +118,8 @@ export function apply(ctx){
   const payload=()=>({type:'organize',manual:true,scope,provider,model,requestId:randomUUID()});
   release=gate();arrived=gate();const p=payload(),run=rpc('action',p);
   await Promise.race([arrived.wait,run.then(r=>{throw Error('Request settled before reaching the local protocol peer: '+JSON.stringify(r)+'; synthetic adapter diagnostic: '+String(serverError?.code??'')+' '+String(serverError?.message??'')+' cause '+String(serverError?.cause?.message??''))}),sleep(8000).then(()=>{throw Error('No local protocol request arrived')})]);const active=await waitStatus(p.requestId,['calling']);assert.equal(active.dispatch,'attempted');
+  const live=await ok('organization-status',{scope});assert.equal(live.active,true);assert.equal(live.activeRequestId,p.requestId);
+  assert.equal(live.runs.find(r=>r.requestId===p.requestId).phase,'calling');assert.deepEqual(live.attention,[]);
   const blocked=await rpc('action',payload());assert.equal(blocked.error.code,'ALREADY_REQUESTED');assert.equal(calls,1);release.resolve();
   const done=await run;assert.ok(done.ok,JSON.stringify(done));assert.equal(done.value.changed,6);assert.equal(done.value.unresolved.length,2);assert.equal((await status(p.requestId)).phase,'succeeded');
   const state=await ok('state'),activeIds=new Set(state.records.map(r=>r.id));assert.equal(activeIds.size,5);

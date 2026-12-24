@@ -6,7 +6,7 @@ import {createMemoryEngine} from '../src/core/index.js';
 import {createOrganizer,parsePlan} from '../src/dsh/maintenance.js';
 import {createMemoryAdmin} from '../src/dsh/admin.js';
 import {planBatch} from '../src/core/organize.js';
-import {newRun,runStage} from '../src/core/organization-run.js';
+import {newRun,runStage,finishRun} from '../src/core/organization-run.js';
 import {memoryTables} from './helpers.mjs';
 const scope='personal',owner={principal:{kind:'owner'}},signal=new AbortController().signal,ref=r=>({id:r.id,revision:r.revision});
 const empty={operations:[],unresolved:[]};
@@ -120,6 +120,23 @@ test('unconfirmed WAL write does not report success or safe retry',async()=>{
  assert.equal((await f.engine.list({state:'active'})).length,2);assert.equal((await f.run(p)).error.code,'ALREADY_REQUESTED');
  const fresh=f.payload();assert.equal((await f.run(fresh)).error.code,'COMMIT_UNCERTAIN');assert.equal(f.calls.length,1);assert.equal((await f.status(fresh.requestId)).dispatch,'not-started');
  await assert.rejects(f.engine.remember({scope,text:'另一个写入',source:{kind:'user'}}),e=>e.code==='COMMIT_UNCERTAIN');
+});
+test('owner status keeps unsettled commit attention visible beyond the bounded recent list, scoped without dispatch',async()=>{
+ const f=await ready(),pending=randomUUID(),uncertain=randomUUID(),legacy=randomUUID(),foreign=randomUUID();
+ const phase=scope=>runStage(newRun(scope,1),'committing',2);
+ await f.tables.runs.put(pending,finishRun(phase(scope),'committed','CHECKPOINT_PENDING',3,{checkpointPending:true,changed:2}));
+ await f.tables.runs.put(uncertain,finishRun(phase(scope),'unknown','COMMIT_UNCERTAIN',3));
+ await f.tables.runs.put(legacy,{scope,startedAt:1});
+ await f.tables.runs.put(foreign,finishRun(phase('workspace:other'),'unknown','COMMIT_UNCERTAIN',3));
+ for(let i=0;i<11;i++)await f.tables.runs.put(randomUUID(),finishRun(newRun(scope,10+i),'failed','PLAN_REFERENCE',30+i));
+ const response=await f.handle('organization-status',{scope},signal,owner);
+ assert.ok(response.ok);assert.equal(response.value.runs.length,10);
+ assert.deepEqual(new Set(response.value.attention.map(r=>r.requestId)),new Set([pending,uncertain]));
+ assert.ok(response.value.runs.every(r=>r.phase==='failed'));
+ assert.equal((await f.status(pending)).checkpointPending,true);
+ assert.equal((await f.handle('organization-status',{scope,requestId:foreign},signal,owner)).value.attention.length,0);
+ assert.equal((await f.handle('organization-status',{scope},signal,{principal:{kind:'guest'}})).error.code,'FORBIDDEN');
+ assert.equal(f.calls.length,0);
 });
 test('identical relative-time wording from different validity times is not silently collapsed',()=>{
  const a={id:'a',scope,kind:'fact',text:'今天使用代号A',revision:1,state:'active',validFrom:1,source:{kind:'user'}};

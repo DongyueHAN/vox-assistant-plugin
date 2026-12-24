@@ -1,7 +1,7 @@
 // Synthetic fixtures ONLY; never install in a real profile.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {writeFileSync,readFileSync} from 'node:fs';
+import {writeFileSync,readFileSync,mkdirSync} from 'node:fs';
 import {basename,join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {CompanionBridge} from '../../packages/dsh-companion/src/bridge.js';
@@ -42,7 +42,18 @@ export function apply(ctx){
    await domain.table('records').put(record.id,record);await domain.table('revisions').put(record.id+'__00000001',record);await domain.close();
    return {passed:true,phase,version:1};
   }
+  if(phase==='ui-fixture'){
+   // Exactly two synthetic rows. Create an ordinary nonempty Session with
+   // the local adapter so the native Web settings shell has a normal surface.
+   const std=new CompanionBridge(ctx,{presetId:'standard',timeoutMs:9000});
+   const {sessionId}=await std.createConversation({unique:true,route:{provider:'vox-proof',model:'mock'}});
+   await std.ask({sessionId,text:'合成浏览器测试会话',waitForIdle:true});
+   await rpc('action',{type:'add',scope:'personal',kind:'fact',text:'合成编辑第二条'});await sleep(30);
+   await rpc('action',{type:'add',scope:'personal',kind:'fact',text:'合成编辑第一条'});
+   return {passed:true,phase,sessionId};
+  }
   if(phase==='queued-fixture'||phase==='queued-restart')return queuedProof(phase);
+  if(phase==='catalog-archive'||phase==='catalog-restart')return catalogProof(phase);
   const legacy=state=>state.inactive.find(r=>r.id==='mem_fixture_v1');
   if(phase==='restart'){
    const state=await rpc('state');assert.equal(legacy(state).text,'既有合成数据');
@@ -140,6 +151,110 @@ export function apply(ctx){
   await ask(standard,b,'记住：重启后普通不得学习');assert.equal((await find('重启后普通不得学习')).length,0);
   assert.ok(!requests.at(-1).system.includes('合成切换样本甲'));assert.ok(!requests.at(-1).tools.some(t=>t?.startsWith('vox_')));
   return {passed:true,phase,coldRestoreBothTools:true,thirdAutoWrite:true,previousFactsVisible:true,ordinaryStillIsolated:true,automaticExtraCalls:manual};
+ }
+ async function catalogProof(phase){
+  const proofFile=join(home,'catalog-proof.json'),route={provider:'vox-proof',model:'mock'};
+  const xb=new CompanionBridge(ctx,{timeoutMs:10000}),std=new CompanionBridge(ctx,{presetId:'standard',timeoutMs:10000});
+  const ask=async(b,id,text)=>{await b.ask({sessionId:id,text,waitForIdle:true});await sleep(100)};
+  const catalog=(purpose,scope,query='')=>rpc('session-catalog',{purpose,scope,query});
+  const action=(type,scope,extra={})=>rpc('action',{type,scope,...extra});
+  const search=(id,query)=>{const a=ctx.agents.get(id);assert.ok(a);const tool=a.ctx.tools.get('vox_history_search',a);assert.ok(tool);return tool.execute({query},{agent:a,signal:new AbortController().signal})};
+  const token='合成归档历史标识';
+  if(phase==='catalog-restart'){
+   const data=JSON.parse(readFileSync(proofFile,'utf8')),state=await rpc('state');
+   assert.ok(state.bindings.some(b=>b.sessionId===data.xDefault&&b.scope==='personal'&&b.source==='preset'));
+   assert.ok(state.bindingAvailability.some(b=>b.sessionId===data.xDefault&&b.archived));
+   assert.ok(state.bindings.some(b=>b.sessionId===data.xManual&&b.scope===data.scopeA&&b.source==='user'));
+   assert.ok(state.grants.some(g=>g.scope===data.scopeA&&g.sourceId===data.ordinary));
+   const row=(await catalog('history',data.scopeA,'合成归档普通标题')).items.find(r=>r.id===data.ordinary);
+   assert.ok(row,'persisted archived catalog entry');assert.equal(row.archived,true);assert.equal(row.workspaceId,data.workspaceA);
+   const a=await ctx.sessionController.resolveAgent(data.xManual);assert.ok(a.agent);
+   await ask(xb,data.xManual,'帮我回顾历史中的合成归档历史标识');
+   assert.equal((await search(data.xManual,token)).results[0].sessionId,data.ordinary);
+   const current=(await rpc('state')).records;assert.ok(current.some(r=>r.scope==='personal'&&r.text==='清空后新合成样本'));
+   assert.ok(current.some(r=>r.scope===data.scopeA&&r.text==='合成工作区事实'));
+   return {passed:true,phase,archivedColdHistorySurvived:true,oldBindingSurvived:true,grantsSurvived:true,newMemorySurvived:true,manualModelCalls:manual};
+  }
+  const dirA=join(home,'catalog-workspace-a'),dirB=join(home,'catalog-workspace-b');
+  mkdirSync(dirA,{recursive:true});mkdirSync(dirB,{recursive:true});
+  const wa=await ctx.workspaceRegistry.create(dirA,'合成甲工作区'),wb=await ctx.workspaceRegistry.create(dirB,'合成乙工作区');
+  const scopeA='workspace:'+encodeURIComponent(wa.id),scopeB='workspace:'+encodeURIComponent(wb.id);
+  const native=async(w,preset,title)=>{
+   const {sessionId}=await ctx.sessionController.create({workspaceId:w.id,agentPreset:preset,sessionId:randomUUID()});
+   await ctx.sessionController.rename({sessionId,title});return sessionId;
+  };
+  // Own the factory lease to prove the archived ordinary source is cold,
+  // without destroying or reviving any user Session.
+  const handle=await ctx.agents.create({sessionId:randomUUID(),meta:{cwd:dirA,agentPreset:'standard'},agentOptions:route,
+   setup:async agentCtx=>{await ctx.agentPresets.mount(agentCtx,'standard')}});
+  const ordinary=handle.agent.id;await wa.attachSession(ordinary);
+  await ctx.sessionController.rename({sessionId:ordinary,title:'合成归档普通标题'});
+  const other=await native(wb,'standard','合成乙普通标题');
+  const xDefault=await native(wa,'vox-companion','合成默认小紫'),xManual=await native(wa,'vox-companion','合成手动小紫'),xOther=await native(wb,'vox-companion','合成乙小紫');
+  await action('bind-session',scopeA,{sessionId:xManual});await action('bind-session',scopeB,{sessionId:xOther});
+  const initial=await rpc('state');
+  assert.equal(initial.workspaces.find(w=>w.scope===scopeA).title,'合成甲工作区');
+  assert.ok(initial.bindings.some(b=>b.sessionId===xDefault&&b.source==='preset'&&b.scope==='personal'));
+  assert.ok(initial.bindings.some(b=>b.sessionId===xManual&&b.source==='user'&&b.scope===scopeA));
+  const picker=(await catalog('history',scopeA,'合成归档普通标题')).items.find(r=>r.id===ordinary);
+  assert.ok(picker?.selectable);assert.equal(picker.workspaceTitle,'合成甲工作区');
+  assert.equal((await catalog('history',scopeA,'合成默认小紫')).items.find(r=>r.id===xDefault).selectable,false);
+  assert.equal((await catalog('history',scopeA,'合成乙普通标题')).items.find(r=>r.id===other).selectable,false);
+  assert.ok((await catalog('binding','personal','合成默认小紫')).items.find(r=>r.id===xDefault).selectable);
+  assert.ok(!(await rpc('state')).grants.some(g=>g.sourceId===ordinary));
+  const denied=async(scope,sourceId,phrase)=>{
+   const r=await rpcResult('action',{type:'grant-history',scope,sourceId});
+   assert.equal(r.ok,false);assert.ok(r.error.message.includes(phrase),JSON.stringify(r.error));
+  };
+  await denied(scopeA,xDefault,'小紫会话');await denied(scopeA,other,'当前工作区');
+  await denied(scopeA,'https://wrong.invalid','格式');await denied(scopeA,randomUUID(),'没有找到');
+  await ask(std,ordinary,'记住：'+token);await ask(std,other,'合成乙普通历史');
+  const {sessionId:child}=await ctx.sessionController.fork({sessionId:ordinary,origin:'side'});
+  await denied(scopeA,child,'子会话');
+  await ask(xb,xDefault,'我喜欢喝什么');
+  assert.ok(!(await rpc('state')).records.some(r=>r.source.sessionId===xDefault&&r.text==='我喜欢喝什么'));
+  await ask(xb,xDefault,'记住：合成个人旧样本');
+  await ask(xb,xManual,'记住：合成工作区事实');
+  await ask(xb,xOther,'记住：合成乙工作区事实');
+  const wrongBind=await rpcResult('action',{type:'bind-session',scope:scopeA,sessionId:xDefault});
+  assert.equal(wrongBind.error.code,'NEW_SESSION_REQUIRED');
+  await ask(xb,xManual,'帮我回顾历史中的合成归档历史标识');
+  assert.equal((await search(xManual,token)).results.length,0);
+  await action('grant-history',scopeA,{sourceId:ordinary});
+  assert.equal((await search(xManual,token)).results[0].sessionId,ordinary);
+  const nativeBefore=JSON.stringify((await ctx.sessionQuery.readSession(ordinary)).events);
+  await ctx.workspaceRegistry.archiveSession(ordinary);
+  if(ctx.agents.get(ordinary))await handle.dispose();
+  assert.equal(ctx.agents.get(ordinary),undefined);assert.ok(wa.sessionIds.includes(ordinary));assert.ok(ctx.workspaceRegistry.archivedSessionIds.includes(ordinary));
+  const observation=await ctx.sessionQuery.observeSession(ordinary,{projectionMode:'all'});
+  try{assert.equal(observation.source,'prepared')}finally{observation[Symbol.dispose]()}
+  const archived=(await catalog('history',scopeA,'合成归档普通标题')).items.find(r=>r.id===ordinary);
+  assert.ok(archived?.selectable);assert.equal(archived.archived,true);assert.equal(archived.workspaceId,wa.id);
+  assert.equal((await search(xManual,token)).results[0].sessionId,ordinary);
+  // A still archived source with missing original membership cannot read.
+  await wa.detachSession(ordinary);assert.equal((await search(xManual,token)).results.length,0);
+  await wa.attachSession(ordinary);assert.equal((await search(xManual,token)).results[0].sessionId,ordinary);
+  // Fresh explicit grant of a cold archived ordinary source in personal is
+  // permitted, but never implicitly copied from the workspace authorization.
+  await action('grant-history','personal',{sourceId:ordinary});
+  const before=await rpc('state'),otherRecords=before.records.filter(r=>r.scope!=='personal');
+  await action('wipe','personal',{confirmText:'DELETE'});
+  const after=await rpc('state');
+  assert.equal(after.records.filter(r=>r.scope==='personal').length,0);assert.deepEqual(after.records.filter(r=>r.scope!=='personal'),otherRecords);
+  assert.deepEqual(after.bindings,before.bindings);assert.deepEqual(after.grants,before.grants);
+  assert.equal(after.previews.personal,'');assert.ok(after.grants.some(g=>g.scope==='personal'&&g.sourceId===ordinary));
+  await ask(xb,xDefault,'记住：清空后新合成样本');
+  // Original chat logs remain intact; prove memory isolation in a fresh entry,
+  // not by requiring the old native conversation to forget its own messages.
+  const xFresh=await native(wa,'vox-companion','合成清空后默认小紫');await ask(xb,xFresh,'请确认现在的新样本');
+  assert.ok(requests.at(-1).system.includes('清空后新合成样本'));assert.ok(!requests.at(-1).system.includes('合成个人旧样本'));
+  await ctx.workspaceRegistry.archiveSession(xDefault);
+  const final=await rpc('state');
+  assert.ok(final.bindings.some(b=>b.sessionId===xDefault&&b.source==='preset'&&b.scope==='personal'));
+  assert.ok(final.bindingAvailability.some(b=>b.sessionId===xDefault&&b.archived));
+  assert.equal(JSON.stringify((await ctx.sessionQuery.readSession(ordinary)).events),nativeBefore);
+  writeFileSync(proofFile,JSON.stringify({ordinary,xDefault,xManual,xOther,scopeA,workspaceA:wa.id}));
+  return {passed:true,phase,nativeMetadataPicker:true,wrongIdAndRoleDenied:true,defaultAndManualBinding:true,openBlankOnly:true,archivedColdAuthorized:true,workspaceDriftDenied:true,wipePreservedBindingsAndGrants:true,otherScopeUnchanged:true,newDirectivesAfterWipe:true,bareQuestionIgnored:true,nativeSourceUnchanged:true,manualModelCalls:manual};
  }
  async function queuedProof(phase){
   const proofFile=join(home,'queued-proof.json'),quote='记住：合成待恢复记录',unseen='记住：合成未排队记录';

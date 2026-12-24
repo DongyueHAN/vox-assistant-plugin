@@ -22,7 +22,7 @@ try{
   if(init.status!==0)throw Error('Isolated profile init: '+String(init.stderr??init.error).slice(-700));
   const fixture=new URL('./rc5-memory-fixture.mjs',import.meta.url).href;
   const patch=join(home,'proof.patch.yml');
-  for(const phase of ['seed-v1','exercise','restart','preset-switch','preset-restart','queued-fixture','queued-restart']){
+  for(const phase of ['seed-v1','exercise','restart','preset-switch','preset-restart','queued-fixture','queued-restart','catalog-archive','catalog-restart']){
   writeFileSync(patch,[
     '- insert:', ...(['seed-v1','queued-fixture'].includes(phase)?[]:['    - id: vox-memory-local','      name: '+JSON.stringify(new URL('../../packages/dsh-memory/index.js',import.meta.url).href)]),'    - id: vox-proof','      name: '+JSON.stringify(fixture),
     '    - id: preset-vox-memory-proof',"      name: '@deepseek-ai/dsh-agent-preset'",

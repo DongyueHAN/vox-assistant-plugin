@@ -6,6 +6,7 @@ import {learnUserStatement,ownerUser,ownerTurn} from './src/dsh/learn.js';
 import {livePreset,recordedPreset,XIAOZI_PRESET} from './src/dsh/preset.js';
 import {writeEvidence} from './src/dsh/write-evidence.js';
 import {createHistoryAccess,historyTool} from './src/dsh/recall.js';
+import {createSessionCatalog} from './src/dsh/session-catalog.js';
 import {createOrganizer} from './src/dsh/maintenance.js';
 import {memoryDomainSpec} from './src/dsh/schema.js';
 import {buildScopedMemoryTools} from './src/dsh/tools.js';
@@ -73,6 +74,10 @@ export async function apply(root, rawConfig = {}) {
   let disposed = false;
 
   const presetOf=agent=>livePreset(agent,root.get?.('agentPresets'));
+  const sessionCatalog=createSessionCatalog({
+    controller:()=>root.get?.('sessionController'),workspace:()=>root.get?.('workspaceRegistry'),
+    agentFor:id=>root.agents.get(id),presetOf,
+  });
   const eligible=agent=>!disposed&&!!agent&&root.agents.get(String(agent.id))===agent&&
     config.presetBindings.includes(XIAOZI_PRESET)&&presetOf(agent)===XIAOZI_PRESET;
 
@@ -81,12 +86,17 @@ export async function apply(root, rawConfig = {}) {
   }
   async function bindFromSettings(sessionId,scope){
     const agent=root.agents.get(sessionId);
-    if(!eligible(agent)||!attachments.has(sessionId)||!hasScope(sessionId,scope))
-      throw new MemoryError('SCOPE_DENIED','请先打开小紫会话；只能绑定个人或该会话所属工作区。');
-    if(engine.bindingFor(sessionId)?.scope!==scope && agent.session.snapshotEvents().some(e=>e.type==='user/message'||e.type==='assistant/message'))
+    const ws=root.get?.('workspaceRegistry');
+    if(ws?.archivedSessionIds?.includes(sessionId))
+      throw new MemoryError('SCOPE_DENIED','该会话已归档；请先取消归档并打开小紫，已有绑定不会被删除。');
+    if(!agent)throw new MemoryError('SCOPE_DENIED','未找到已打开的会话。请在 DSH 中打开目标小紫会话并核对完整 ID。');
+    if(!eligible(agent))throw new MemoryError('SCOPE_DENIED','所选会话当前不是有效小紫模式，不能绑定小紫记忆。');
+    if(!attachments.has(sessionId))throw new MemoryError('SCOPE_DENIED','此小紫尚未准备好记忆绑定。请刷新后重试。');
+    if(!hasScope(sessionId,scope))throw new MemoryError('SCOPE_DENIED','目标必须是个人或此小紫会话所属的工作区，不能跨工作区绑定。');
+    if(engine.bindingFor(sessionId)?.scope!==scope && (agent.status==='running'||agent.session.snapshotEvents().some(e=>e.type==='turn/start'||e.type==='user/message'||e.type==='assistant/message')))
       throw new MemoryError('NEW_SESSION_REQUIRED','此会话已有原生上下文。请新建空白小紫会话，再绑定新作用域。');
     const binding=await engine.bindSession(sessionId,scope,{source:'user'});
-    if(!eligible(agent)){detach(sessionId,agent);throw new MemoryError('SCOPE_DENIED','小紫会话的有效模式已变化，未授予读取权限。');}
+    if(!eligible(agent)||!hasScope(sessionId,scope)||root.get?.('workspaceRegistry')?.archivedSessionIds?.includes(sessionId)){detach(sessionId,agent);throw new MemoryError('SCOPE_DENIED','小紫会话的有效模式、工作区或归档状态已变化，未授予读取权限。');}
     attach(agent,binding);
   }
 
@@ -469,7 +479,7 @@ export async function apply(root, rawConfig = {}) {
     root.inject(['connection'], (connectionCtx) => {
       connectionCtx.effect(() => connectionCtx.connection.rpc.handle(
         MEMORY_RPC_CHANNEL,
-        createMemoryAdmin({engine,historyAccess,organizer,bindScope:bindFromSettings}),
+        createMemoryAdmin({engine,historyAccess,organizer,bindScope:bindFromSettings,sessionCatalog}),
       ));
     });
   }

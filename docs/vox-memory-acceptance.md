@@ -8,8 +8,8 @@
 | --- | --- | --- |
 | T1 写入契约和数据兼容 | 时间、来源、证据、修订、状态、幂等键、成功 turn 才写；旧数据仍可读 | [写入契约](spec/memory-write-contract.md)；`src/dsh/schema.js`、`src/core/engine.js`；真实宿主先创建 v1 数据，再启动 v2，重启后旧记录、合并修订均保留 |
 | T2 自动学习 | 一次直接陈述就能晋升；保留后续明确格式偏好，拒绝典型疑问/引语/临时语句；无重复计数或自动 LLM | `src/dsh/learn.js`、`index.js`；新小紫 Session 的实际模型请求中看到先前偏好；普通会话既不获得该提示/工具，也没有产生写入 |
-| T3 授权历史回顾 | 不扫描会话目录；指定普通会话授权前 0 → 授权后 1 段带来源的中文引文 → 撤权后 0；源 Session 全部事件 JSON 前后一致 | `src/dsh/recall.js`；使用真实 sessionQuery/工作区登记/普通 Session；历史工具在真实原生 Agent 的注册表取出，其调用参数由测试传入，**没有假装实测模型会自行选择该工具** |
-| T4 用户可见管理 | owner 可在设置页新增、修改、撤回、删除、看修订/证据、控制授权/作用域；校验期望版本 | `client.js`、`src/dsh/admin.js`；真实 Connection HTTP RPC，加前端组件交互测试（非视觉/像素验收）。v1 提案仍可确认/拒绝，模型不再注册提案/写入工具 |
+| T3 授权历史回顾 | 不扫描会话正文；owner 可显式读取原生列表元数据、按标题/ID 筛选；指定普通会话授权前 0 → 授权后 1 段带来源的中文引文 → 撤权后 0；源 Session 全部事件 JSON 前后一致 | `src/dsh/recall.js`；使用真实 sessionQuery/工作区登记/普通 Session；历史工具在真实原生 Agent 的注册表取出，其调用参数由测试传入，**没有假装实测模型会自行选择该工具** |
+| T4 用户可见管理 | owner 可在设置页新增、修改、撤回、删除、看修订/证据、控制授权/作用域；校验期望版本 | `client.js`、`src/dsh/admin.js`；真实 Connection HTTP RPC、组件交互及隔离原生 Web 纠正布局/指针测试。v1 提案仍可确认/拒绝，模型不再注册提案/写入工具 |
 | T5 严格一次手动整理 | 仅在二次确认后对指定 provider/model 装配并 dispatch 一次；不进入 Agent 工具循环；模糊矛盾保持原文 | `src/dsh/maintenance.js`、`src/core/organize.js`；校验失败、未知 ID、越域、重复动作、陈旧修订、取消迟到和 provider 出错测试；模拟落盘中断后读视图仍完整、重开恢复 |
 | T6 隔离验收与回归 | 当前全量 **136/136 通过**，其中记忆包 **93/93**；多进程实际 RC.5 模式切换、恢复、重启与队列证明通过；此前原语音流式协议亦通过 | `tests/integration/dsh-memory-smoke.mjs`、`rc5-memory-fixture.mjs`；原语音 stub worker 接收两段，第一段早于生成完成，播放回执只记录一次 |
 
@@ -57,17 +57,39 @@ fb5234e 的旧校验把 `unresolved.refs` 和 durable 写入复用同一个占�
 
 限制：这是真实安装版 Messages 协议和本地 HTTP mock，不是 DeepSeek 云账户真实服务试验；账户目录获取/登录和真实供应商输出未调用。本次并未读取或重新提交任何之前真实请求中的记忆文本。
 
+### 当前请求反馈与历史记录分离
+
+旧设置页在当前 requestId 为空时选取最近账本记录为即时状态，因此打开页面可能把已结束的历史失败/成功显示为新结果。新页面只跟踪本页手动确认的 requestId 或宿主确实仍在进行的活动请求；确认后继续保留该 ID，防止较早返回的状态读取覆盖持久提交。切换作用域、重新打开页面后，已经结束的结果默认折叠在「最近整理记录」且明确标为历史，不用即时红色警报或 live region。旧 started-only 的未知同样保留。未确认提交或已持久提交但检查点未完成的既往请求在单独的「既往整理待核对（不是本次请求）」中显示，owner 状态接口补充返回这类条目（即使超出最近十条），仍限定所选作用域；不改写或删除旧账本，不请求模型或自动重试。明确完成或失败的当前结果可点击 × 关闭本页提示，活动、已提交待检查点、真正未知提交不能因此隐藏。
+
+设置组件回归使用实际发布的 `client.js` 和确定性 hook/effect 驱动，覆盖打开／页内刷新／重新挂载、旧失败和未知的折叠历史、双击控制、确认后未入账等待、真正活动请求与精确 ID 恢复、成功／失败反馈、较早状态响应、作用域切换中的迟到回包、提交待核对状态、连接中断后的终态核对。服务层另测 owner/作用域限制与最近十条之外的提交待核对条目。实际 RC.5 loopback fixture 通过 owner RPC 验证活动 requestId 与 calling、重启后的最近十条历史均非活动、旧 started-only 未知并非提交待核对；无额外模型分发。该组件测试不是 Electron 像素截图；整理算法和单次模型分发没有变化。
+
+### 普通历史目录、归档冷读、绑定及清空边界
+
+新增 `session-catalog.test.mjs` 以合成元数据验证 owner-only、目录无正文读取/授权副作用、按当前作用域和用途筛选、标题／完整 ID／宿主工作区名、归档与缓存不全标记；真正授予时必须验证单个来源，旧标题或模式提示不是权限。用于展示和筛选的会话列表由实际 RC.5 的 `sessionController.list` 提供，冷会话的原生投影缓存可能不完整，手动完整 ID 是兜底。
+
+`dsh-memory-smoke.mjs` 在原七阶段后加入两阶段 `catalog-archive` / `catalog-restart`，已通过真实安装 RC.5：
+- 合成工作区和原生 preset 的普通/小紫列表真实可选择；错填小紫/子会话/格式/缺失/其他工作区拒绝；有效空白小紫可手动绑定所属工作区，已有聊天不可跨域重绑。
+- 普通历史未授权无结果，授权并归档、释放自有原生 Agent 后确认查询观察为 prepared（冷会话），实际回顾仍返回原引文；原工作区登记移出时拒绝，恢复原登记后可读。归档普通源可以重新逐个明确授权，原生 Session 事件 JSON 前后不变。小紫归档保持既有绑定。
+- 仅清空合成个人作用域，其他工作区记录、默认与手动绑定、普通授权全部保持；旧原生对话不改，新小紫会话实际收到清空后新学习的陈述，不再收到旧长期记忆。重启保留归档源、绑定、授权和新记忆，无额外模型整理调用。
+- 「我喜欢喝什么」无问号的自然问句实际通过小紫原生 turn 而未自动写入；合成单测覆盖同类疑问补语、普通声明及显式记住。该窄规则只处理明确情况，不承诺解析所有间接问句。
+- 设置组件回归同时覆盖错误局部反馈、授权候选选择不等于授权、实际 ID/工作区、来源分类、两类绑定、DELETE 确认与清空计数、已完成结果的关闭与历史保留、纠正保存/取消和预期修订。没有自动整理、删除或改写原生聊天。
+
+### 纠正编辑区真实 Web 回归
+
+旧 UI 的纠正表单被包在仅用于空白间隔的 `.vox-memory-gap {height:8px}` 中，文本框和保存/取消按钮溢出覆盖下一条记录。改为自然高度的 `.vox-memory-editor` 独立文档流。新增 `rc5-settings-ui-proof.mjs` 用官方本地 link 在独立 Windows RC.5 profile 安装记忆插件、启动真实原生 Web 设置页；使用另一个临时 headless Edge profile 和本地合成模型/两条记录，屏蔽非回环浏览器请求，不使用真实账号。实测 1180px 宽屏和 520px 窄屏均有 113px 编辑区高度、textarea/按钮不覆盖下一条；通过真实鼠标命中测试及点击分别取消与保存，再读取 owner RPC 的版本历史，修订从 v1 更新为 v2、v3。该测试不是用户实际 Electron Desktop 真机截图，不覆盖真实设备或云模型。
+
 ## 复现（Windows PowerShell，仓库根）
 
 ```powershell
 node --test packages/dsh-memory/test/*.test.mjs packages/dsh-companion/test/*.test.mjs tests/windows-duplex.test.mjs tests/speech-contract.test.mjs
 node tests/integration/dsh-memory-smoke.mjs "D:/DeepSeek Harness"
 node tests/integration/rc5-organization-proof.mjs "D:/DeepSeek Harness"
+node tests/integration/rc5-settings-ui-proof.mjs "D:/DeepSeek Harness"
 node packages/dsh-companion/test/manual/rc5-stream-proof.mjs "D:/DeepSeek Harness"
 git diff --check
 ```
 
-Node 需支持 ESM、AbortSignal.any/timeout 与 Array.findLast；本次 Node 24。原流式 voice proof 需 dictionary 路径；本次用临时合成字典和 mock worker 复测通过（无原素材，无真实声卡）。测试自动建临时 home 并清理；第一项不需 DSH。真实 profile、远程模型、设备端录放、macOS 和前端像素级观感不在本次验证内。二次确认界面明确提醒：选择云供应商时，执行手动整理会把所列活动记忆发送给它。
+Node 需支持 ESM、AbortSignal.any/timeout 与 Array.findLast；本次 Node 24。原流式 voice proof 需 dictionary 路径；本次用临时合成字典和 mock worker 复测通过（无原素材，无真实声卡）。测试自动建临时 home 并清理；第一项不需 DSH。真实日用 profile、远程模型、设备端录放、macOS 与实际 Electron 窗口像素级观感不在本次验证内；Web 纠正几何及指针测试已单独完成。二次确认界面明确提醒：选择云供应商时，执行手动整理会把所列活动记忆发送给它。
 
 ## 边界和取舍
 

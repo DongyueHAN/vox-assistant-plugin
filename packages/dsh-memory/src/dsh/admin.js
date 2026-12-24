@@ -2,7 +2,7 @@ import {MemoryError, PERSONAL_SCOPE} from '../core/index.js';
 
 export const MEMORY_RPC_CHANNEL = '/vox-memory';
 
-function publicState(engine) {
+function publicState(engine,grants=[]) {
   return (async () => {
     const allRecords=await engine.list();
     const records = allRecords.filter((record) => record.state === 'active')
@@ -14,6 +14,9 @@ function publicState(engine) {
     for (const record of allRecords) scopeSet.add(record.scope);
     for (const candidate of candidates) scopeSet.add(candidate.scope);
     for (const binding of bindings) scopeSet.add(binding.scope);
+    // A scope with only a retained history grant must remain addressable for
+    // revocation even after all memories in the scope were wiped.
+    for (const grant of grants) scopeSet.add(grant.scope);
     const scopes = [...scopeSet].sort((a, b) =>
       (a === PERSONAL_SCOPE ? -1 : 0) - (b === PERSONAL_SCOPE ? -1 : 0) || a.localeCompare(b));
     const previews = {};
@@ -32,7 +35,7 @@ function publicState(engine) {
 
 function requireScope(scope, allowed) {
   if (typeof scope !== 'string' || !allowed.includes(scope)) {
-    throw new MemoryError('INVALID_SCOPE', 'The selected memory scope is no longer available. Refresh the page.');
+    throw new MemoryError('INVALID_SCOPE', '所选记忆作用域已不可用。请刷新并重新选择。');
   }
   return scope;
 }
@@ -42,7 +45,20 @@ function requireScope(scope, allowed) {
  * this layer and cannot use it to read another scope. The transport must pass
  * an authenticated owner peer; the settings page is not a trust boundary.
  */
-export function createMemoryAdmin({engine,historyAccess,organizer,bindScope}) {
+export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sessionCatalog}) {
+  const grants=()=>historyAccess?.list()??[];
+  const state=()=>publicState(engine,grants());
+  async function ownerState(){
+    const current=await state(),authorizations=grants();
+    const candidates=await engine.listCandidates(),writes=await engine.listWrites();
+    const wipeCounts=Object.fromEntries(current.scopes.map(scope=>[scope,{
+      candidates:candidates.filter(c=>c.scope===scope).length,
+      writes:writes.filter(w=>w.scope===scope).length,
+      queued:writes.filter(w=>w.scope===scope&&w.state==='queued').length,
+    }]));
+    return {...current,grants:authorizations,wipeCounts,model:organizer?.target()??null,
+      ...(sessionCatalog?.describe(current.bindings,authorizations)??{})};
+  }
   async function action(payload,signal) {
     if (!payload || typeof payload !== 'object') {
       throw new MemoryError('INVALID_INPUT', 'action payload must be an object');
@@ -50,19 +66,21 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope}) {
     const type = payload.type;
     if(['correct','retract','forget'].includes(type)&&(!payload.expected||typeof payload.expected.scope!=='string'||!Number.isSafeInteger(payload.expected.revision)||payload.expected.revision<1))throw new MemoryError('REVISION_REQUIRED','Refresh and select the exact record version.');
     if(type==='bind-session'){
-      if(!bindScope||typeof payload.sessionId!=='string'||typeof payload.scope!=='string')throw new MemoryError('INVALID_INPUT','Select an active Xiaozi session and scope.');
+      if(!bindScope)throw new MemoryError('UNAVAILABLE','小紫会话绑定服务不可用。');
+      if(typeof payload.sessionId!=='string'||!payload.sessionId.trim())throw new MemoryError('INVALID_INPUT','请选择或填写已打开的小紫会话 ID。');
+      if(!/^[a-zA-Z0-9_-]{1,160}$/u.test(payload.sessionId)||typeof payload.scope!=='string')throw new MemoryError('INVALID_INPUT','请填写完整的小紫会话 ID 并选择目标作用域。');
       await bindScope(payload.sessionId,payload.scope);
       return {message:'已更改小紫会话的作用域；没有复制任何记忆。'};
     }
     if(type==='organize'||type==='grant-history'||type==='revoke-history'){
-      const scope=requireScope(payload.scope,(await publicState(engine)).scopes);
+      const scope=requireScope(payload.scope,(await state()).scopes);
       if(type==='organize'){
         if(payload.manual!==true||!organizer)throw new MemoryError('MANUAL_ONLY','Owner confirmation and model required.');
         const result=await organizer.organize(payload,signal);
         return {...result,message:'整理完成：更新 '+result.changed+' 条，保留未决冲突 '+result.unresolved.length+' 组。'+(result.checkpointPending?' 已持久提交，等待重放。':'')};
       }
-      if(!historyAccess)throw new MemoryError('UNAVAILABLE','Historical access is unavailable.');
-      if(type==='grant-history')await historyAccess.allow(scope,payload.sourceId);
+      if(!historyAccess)throw new MemoryError('UNAVAILABLE','宿主历史授权服务不可用。');
+      if(type==='grant-history')await historyAccess.allow(scope,payload.sourceId,signal);
       else await historyAccess.revoke(scope,payload.sourceId);
       return {message:type==='grant-history'?'已授权该历史会话；未复制或学习其内容。':'已撤销今后的历史读取。'};
     }
@@ -93,7 +111,7 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope}) {
       await engine.forget(payload.id,payload.expected);
       return {message: '已永久删除这条记忆及其修订和候选副本。'};
     }
-    const current = await publicState(engine);
+    const current = await state();
     if (type === 'add' || type === 'instruction') {
       const scope = requireScope(payload.scope, current.scopes);
       const record = await engine.remember({
@@ -109,10 +127,10 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope}) {
     if (type === 'wipe') {
       const scope = requireScope(payload.scope, current.scopes);
       if (payload.confirmText !== 'DELETE') {
-        throw new MemoryError('CONFIRMATION_REQUIRED', 'Type DELETE to confirm permanent deletion.');
+        throw new MemoryError('CONFIRMATION_REQUIRED', '请在当前作用域输入 DELETE，确认永久删除记忆。');
       }
       const count = await engine.forgetAll({scope});
-      return {message: `已永久删除 ${scope} 中的 ${count} 条记忆。`};
+      return {message: `已永久删除当前作用域 ${scope} 的 ${count} 条记忆及相关记忆数据。原生会话、绑定和历史授权均未删除。`,count};
     }
     throw new MemoryError('INVALID_INPUT', 'Unknown memory management action.');
   }
@@ -125,10 +143,16 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope}) {
       return {ok: false, error: {code: 'ABORTED', message: 'Request was aborted.', details: {}}};
     }
     try {
-      if (endpoint === 'state') return {ok:true,value:{...await publicState(engine),grants:historyAccess?.list()??[],model:organizer?.target()??null}};
+      if (endpoint === 'state') return {ok:true,value:await ownerState()};
+      if(endpoint==='session-catalog'){
+        if(!sessionCatalog)throw new MemoryError('UNAVAILABLE','宿主会话列表不可用；仍可手动填写完整会话 ID。');
+        const current=await state();
+        const scope=requireScope(payload?.scope,current.scopes);
+        return {ok:true,value:await sessionCatalog.list({scope,purpose:payload.purpose,query:payload.query??'',bindings:current.bindings,grants:grants()},signal)};
+      }
       if(endpoint==='organization-status'){
         if(!organizer)throw new MemoryError('UNAVAILABLE','Manual organization is not available.');
-        const scope=requireScope(payload?.scope,(await publicState(engine)).scopes);
+        const scope=requireScope(payload?.scope,(await state()).scopes);
         if(payload.requestId!==undefined&&(typeof payload.requestId!=='string'||!/^[a-zA-Z0-9-]{12,64}$/u.test(payload.requestId)))throw new MemoryError('INVALID_INPUT','Invalid manual request ID.');
         return {ok:true,value:organizer.status(scope,payload.requestId)};
       }

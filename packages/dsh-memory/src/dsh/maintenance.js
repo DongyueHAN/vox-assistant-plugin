@@ -151,7 +151,11 @@ export function createOrganizer({engine,runs,route,llm,clock=Date.now,timeoutMs=
    for(const [id,run] of volatile)if(!runs.get(id)&&run.scope===scope&&(!requestId||requestId===id))result.push({requestId:id,...run});
    result.sort((a,b)=>b.startedAt-a.startedAt||b.updatedAt-a.updatedAt||b.requestId.localeCompare(a.requestId));
    const activeId=busy.get(scope);
-   return {runs:result.slice(0,10),active:!!activeId,activeRequestId:activeId??null};
+   // Keep the recent list bounded, but do not bury an uncertain commit
+   // or a committed receipt awaiting checkpoint behind ten newer runs.
+   const attention=result.filter(run=>run.phase==='committed'||run.checkpointPending===true||
+     run.phase==='unknown'&&run.code!=='LEGACY_UNKNOWN');
+   return {runs:result.slice(0,10),attention,active:!!activeId,activeRequestId:activeId??null};
  }
  async function recover(){
    for(const [id,raw] of runs.entries()){
