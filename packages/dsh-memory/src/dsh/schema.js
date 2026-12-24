@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {RUN_PHASES,SAFE_CONFLICT} from '../core/organization-run.js';
 
 const sourceSchema = z.record(z.string(), z.unknown());
 const timestamp = z.number().int().nonnegative();
@@ -60,10 +61,21 @@ export const memoryBindingSchema = z.object({
   updatedAt: timestamp,
 }).strict();
 
+const conflictSchema=z.object({ids:z.array(z.string().min(1)).min(2).max(64),reason:z.literal(SAFE_CONFLICT)}).strict();
+const runSchema=z.object({
+  ledgerVersion:z.literal(1),scope:z.string().min(1),startedAt:timestamp,updatedAt:timestamp,finishedAt:timestamp.nullable(),
+  phase:z.enum(RUN_PHASES),dispatch:z.enum(['not-started','attempted','unknown']),code:z.string().max(80).nullable(),
+  diagnostic:z.string().max(200),changed:z.number().int().nonnegative().max(64).nullable(),
+  unresolved:z.array(conflictSchema).max(64),checkpointPending:z.boolean(),inputCount:z.number().int().nonnegative().nullable(),
+  dispatchAt:timestamp.nullable(),responseAt:timestamp.nullable(),commitStartedAt:timestamp.nullable(),failedPhase:z.enum(['preparing','calling','validating','committing']).nullable(),
+}).strict();
+const legacyRunSchema=z.object({scope:z.string(),startedAt:timestamp}).strict();
+const receiptSchema=z.object({requestId:z.string().min(12).max(64),run:runSchema}).strict();
+
 export const memoryDomainSpec = {
   name: 'vox_memory',
-  version: 2,
-  compatibleVersions: [1],
+  version: 3,
+  compatibleVersions: [1,2],
   layout: 'per-record',
   tables: {
     records: {valueSchema: memoryRecordSchema},
@@ -71,9 +83,9 @@ export const memoryDomainSpec = {
     candidates: {valueSchema: memoryCandidateSchema},
     writes: {valueSchema: memoryWriteSchema},
     bindings: {valueSchema: memoryBindingSchema},
-    runs: {valueSchema:z.object({scope:z.string(),startedAt:timestamp}).strict()},
+    runs: {valueSchema:z.union([runSchema,legacyRunSchema])},
     grants: {valueSchema: z.object({scope:z.string(), sourceId:z.string(), workspace:z.string().nullable(), cwd:z.string().nullable(), grantedAt:timestamp}).strict()},
-    maintenance: {valueSchema: z.object({scope:z.string(), rows:z.array(z.object({table:z.enum(['records','revisions']), key:z.string(), value:memoryRecordSchema}).strict())}).strict()},
+    maintenance: {valueSchema: z.object({scope:z.string(), rows:z.array(z.object({table:z.enum(['records','revisions']), key:z.string(), value:memoryRecordSchema}).strict()),receipt:receiptSchema.optional()}).strict()},
     forgotten: {valueSchema:z.object({deletedAt:timestamp}).strict()},
   },
 };

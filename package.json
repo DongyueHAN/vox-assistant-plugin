@@ -12,6 +12,7 @@
     "vox:install": "node scripts/vox-dsh.mjs install",
     "vox:start": "node scripts/vox-dsh.mjs start",
     "vox:uninstall": "node scripts/vox-dsh.mjs uninstall",
-    "test:lifecycle": "node tests/integration/rc5-lifecycle-probe.mjs"
+    "test:lifecycle": "node tests/integration/rc5-lifecycle-probe.mjs",
+    "test:organize-protocol": "node tests/integration/rc5-organization-proof.mjs"
   }
 }

@@ -18,6 +18,7 @@ import {
   stableId,
 } from './model.js';
 import {planBatch} from './organize.js';
+import {committedView,finishRun,normalizedRun,runStage} from './organization-run.js';
 import {searchRecords} from './search.js';
 import {compileInjection} from './prompt.js';
 
@@ -43,7 +44,7 @@ export function createMemoryEngine({
   injectionChars = DEFAULT_INJECTION_CHARS,
 } = {}) {
   if (!tables) throw new TypeError('tables are required');
-  const {candidates, writes, bindings, maintenance, forgotten} = tables;
+  const {candidates, writes, bindings, maintenance, forgotten,runs} = tables;
   // One durable decision is the commit point. Until it is fully checkpointed
   // all reads see its complete overlay, never a partially materialized batch.
   function logical(name) {
@@ -59,16 +60,26 @@ export function createMemoryEngine({
   async function checkpoint(){
     const job=maintenance?.get('pending');if(!job)return;
     for(const row of job.rows)await tables[row.table].put(row.key,clone(row.value));
+    // The receipt is part of the SAME durable commit as the rows. Write the
+    // final ledger before deleting that commit marker, including on restart.
+    if(job.receipt){
+      if(!runs)fail('STORAGE_FAILED','No durable manual-run table.');
+      await runs.put(job.receipt.requestId,clone(job.receipt.run));
+    }
     await maintenance.delete('pending');
   }
   let tail = Promise.resolve();
+  let commitUncertain=false;
 
   function now() {
     return assertTimestamp(clock(), 'clock result');
   }
 
   function serial(fn) {
-    const guarded=async()=>{await checkpoint();return fn()};
+    const guarded=async()=>{
+      if(commitUncertain)fail('COMMIT_UNCERTAIN','Reopen the memory domain before any further write.');
+      await checkpoint();return fn();
+    };
     const run = tail.then(guarded, guarded);
     tail = run.catch(() => {});
     return run;
@@ -509,7 +520,14 @@ export function createMemoryEngine({
     });
   }
 
-  async function applyOrganization(scope,snapshot,plan,signal){
+  function organizationRun(requestId){
+    const receipt=maintenance?.get('pending')?.receipt;
+    if(receipt?.requestId===requestId)return clone(committedView(receipt.run));
+    const row=normalizedRun(runs?.get(requestId));
+    return row?clone(row):null;
+  }
+
+  async function applyOrganization(scope,snapshot,plan,signal,requestId){
     assertScope(scope);
     return serial(async()=>{
       signal?.throwIfAborted();
@@ -518,17 +536,40 @@ export function createMemoryEngine({
       if(snapshot.length!==current.length||snapshot.some(r=>r.scope!==scope||revisions.get(r.id)!==r.revision))
         fail('STALE_SNAPSHOT','Memory changed during organization. No changes made.');
       const {rows,unresolved,changed}=planBatch(current,plan,now());
-      if(!rows.length)return {changed,unresolved,checkpointPending:false};
+      let receipt;
+      if(requestId!==undefined){
+        const prior=organizationRun(requestId);
+        if(!prior||prior.scope!==scope||prior.phase!=='validating')fail('INVALID_PLAN','Manual run is not validating.');
+        const committing=runStage(prior,'committing',now());
+        await runs.put(requestId,committing);
+        signal?.throwIfAborted();
+        receipt={requestId,run:finishRun(committing,'succeeded','SUCCEEDED',now(),{changed,unresolved,checkpointPending:false})};
+      }
+      if(!rows.length){
+        // A no-change result needs no WAL rows; its durable outcome is
+        // exactly one ledger write and cannot change records.
+        signal?.throwIfAborted();
+        if(receipt)await runs.put(requestId,receipt.run);
+        return {changed,unresolved,checkpointPending:false};
+      }
       if(!maintenance)fail('UNAVAILABLE','No durable maintenance store.');
       signal?.throwIfAborted();
-      await maintenance.put('pending',{scope,rows}); // atomic logical commit
+      try{await maintenance.put('pending',{scope,rows,...receipt?{receipt}:{}})} // atomic logical commit
+      catch(error){
+        // If a host notification failed after the durable put, the marker
+        // is still the source of truth. Otherwise don't claim no commit:
+        // a storage failure may be ambiguous until the domain reopens.
+        if(maintenance.get('pending')?.receipt?.requestId===requestId&&receipt)return {changed,unresolved,checkpointPending:true};
+        if(receipt){commitUncertain=true;fail('COMMIT_UNCERTAIN','Maintenance commit could not be confirmed.');}
+        throw error;
+      }
       try{await checkpoint();return {changed,unresolved,checkpointPending:false}}
       catch{return {changed,unresolved,checkpointPending:true}}
     });
   }
 
   return {
-    recover:()=>serial(async()=>{}), applyOrganization,
+    recover:()=>serial(async()=>{}), applyOrganization,organizationRun,
     remember,
     correct,
     retract,

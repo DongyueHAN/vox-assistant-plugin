@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const {useState, useEffect} = React;
+    const {useState, useEffect,useRef} = React;
 
     const CSS = `
       .vox-memory-page { max-width: 820px; margin: 0 auto; padding: 24px 28px 64px; color: var(--dsw-alias-label-primary); }
@@ -90,7 +90,10 @@ window.__ModuleLoader__.load({
       const [sourceId,setSourceId]=useState('');
       const [bindId,setBindId]=useState(''),[bindValue,setBindValue]=useState('personal');
       const [review,setReview]=useState(false);
-      const [conflicts,setConflicts]=useState([]);
+      const [organizationStatus,setOrganizationStatus]=useState(null);
+      const [organizationError,setOrganizationError]=useState(null);
+      const [organizationRequest,setOrganizationRequest]=useState(null);
+      const flight=useRef(null);
       const [revisions,setRevisions]=useState(null);
       const [addText, setAddText] = useState('');
       const [addKind, setAddKind] = useState('preference');
@@ -117,8 +120,50 @@ window.__ModuleLoader__.load({
         return () => { live = false; controller.abort(); };
       }, [callHost, reload]);
 
+      // Read the host's real durable phase, not a simulated progress bar.
+      // Continue while a request is outstanding, even if the action transport
+      // takes time; loading a reopened settings page reads prior outcomes.
+      useEffect(()=>{
+        const controller=new AbortController();let live=true,timer,wasActive=false;
+        async function poll(){
+          try{
+            const response=await callHost('organization-status',{scope},controller.signal);
+            if(!live)return;
+            if(!response?.ok){setOrganizationError({scope,text:'无法读取整理运行状态，请刷新核对。'});}
+            else{
+              const value=response.value;
+              setOrganizationStatus({scope,...value});
+              if(wasActive&&!value.active)setReload(v=>v+1);
+              wasActive=value.active;
+            }
+          }catch{if(live)setOrganizationError({scope,text:'整理状态连接中断，请刷新核对。'});}
+          if(live&&(wasActive||flight.current?.scope===scope))timer=setTimeout(poll,550);
+        }
+        void poll();
+        return()=>{live=false;clearTimeout(timer);controller.abort()};
+      },[callHost,scope,reload,organizationRequest?.requestId]);
+
+      async function startOrganization(){
+        if(flight.current||busy||!state?.model||organizationStatus?.scope===scope&&organizationStatus.active)return;
+        const requestId=crypto.randomUUID();
+        const request={scope,requestId};flight.current=request;
+        setOrganizationRequest(request);setOrganizationError(null);setReview(false);setBusy('organize');
+        try{
+          const result=await callHost('action',{type:'organize',manual:true,scope,requestId,provider:state.model.provider,model:state.model.model});
+          if(!result?.ok)setOrganizationError({scope,text:result?.error?.message??'整理请求失败，请核对下方运行状态。'});
+          else if(result.value?.run){
+            const run={requestId,...result.value.run};
+            setOrganizationStatus(before=>({scope,active:false,runs:[run,...(before?.scope===scope?before.runs??[]:[]).filter(r=>r.requestId!==requestId)].slice(0,10)}));
+          }
+        }catch{
+          setOrganizationError({scope,text:'整理请求连接中断；请查看运行状态，不能据此判断是否已经提交。不会自动重试。'});
+        }finally{
+          flight.current=null;setOrganizationRequest(null);setBusy('');setRevisions(null);setReload(v=>v+1);
+        }
+      }
+
       async function act(payload, after) {
-        if (busy) return;
+        if (busy||flight.current) return;
         setBusy(payload.type);
         setError('');
         setNotice('');
@@ -129,7 +174,6 @@ window.__ModuleLoader__.load({
             return;
           }
           setNotice(result.value?.message ?? '已完成。');
-          if(payload.type==='organize')setConflicts(result.value.unresolved??[]);
           setRevisions(null);
           if (after) after();
           setReload((value) => value + 1);
@@ -157,8 +201,31 @@ window.__ModuleLoader__.load({
       const pending = state.candidates.filter((candidate) => candidate.scope === scope);
       const bindings = state.bindings.filter((binding) => binding.scope === scope);
       const preview = state.previews[scope] ?? '';
-      const disabled = busy !== '';
+      const orgState=organizationStatus?.scope===scope?organizationStatus:null;
+      const orgRunning=orgState?.active===true||organizationRequest?.scope===scope;
+      const disabled = busy !== ''||orgRunning;
       const scopeOptions = state.scopes.map((value) => h('option', {key: value, value}, scopeName(value)));
+
+      const phaseLabel={preparing:'正在准备',calling:'正在调用模型',validating:'正在校验',committing:'正在提交',committed:'已提交，等待本地检查点',succeeded:'整理完成',failed:'整理失败',interrupted:'整理中断',unknown:'结果未确认'};
+      const latest=organizationRequest?.scope===scope?(orgState?.runs??[]).find(r=>r.requestId===organizationRequest.requestId):
+        ((orgState?.runs??[]).find(r=>r.requestId===orgState?.activeRequestId)??orgState?.runs?.[0]);
+      function runView(run){
+        return h('div',{key:run.requestId,className:run.phase==='failed'||run.phase==='unknown'||run.phase==='interrupted'?'vox-memory-alert':'vox-memory-notice',role:run.phase==='failed'?'alert':'status'},
+          h('strong',null,phaseLabel[run.phase]??'整理状态'),
+          h('p',null,run.diagnostic),
+          h('p',{className:'vox-memory-help'},'开始：'+dateOf(run.startedAt)+' · 状态更新：'+dateOf(run.updatedAt)+(run.finishedAt?(run.phase==='committed'?' · 持久提交：':' · 结束：')+dateOf(run.finishedAt):'')),
+          run.changed!==null&&run.changed!==undefined?h('p',null,'更新 '+run.changed+' 条记忆 · '+(run.unresolved?.length??0)+' 组未决冲突'+(run.changed===0?' · 没有安全变更':'')):null,
+          run.code?h('p',{className:'vox-memory-mono'},'诊断码：'+run.code+(run.failedPhase?' · 停止阶段：'+phaseLabel[run.failedPhase]:'')):null,
+          ...(run.unresolved??[]).map((c,i)=>h('div',{key:i},
+            h('p',null,c.reason),...c.ids.map(id=>h('p',{key:id,className:'vox-memory-help'},(state.records.find(r=>r.id===id&&r.scope===scope)?.text??id))))));
+      }
+      const organizationFeedback=[
+        organizationError?.scope===scope?h('p',{key:'error',className:'vox-memory-alert',role:'alert'},organizationError.text):null,
+        organizationRequest?.scope===scope&&!latest?h('p',{key:'request',role:'status'},'已提交确认，正在等待宿主记录准备阶段…'):null,
+        latest?runView(latest):null,
+        (orgState?.runs??[]).some(r=>r.requestId!==latest?.requestId)?h('details',{key:'runs'},h('summary',null,'最近整理记录'),...(orgState.runs??[]).filter(r=>r.requestId!==latest?.requestId).map(runView)):null,
+        h('button',{key:'refresh',type:'button',className:'vox-memory-btn',onClick:()=>setReload(v=>v+1)},'刷新整理状态'),
+      ];
 
       const recordView = (record) => {
         const expected={scope:record.scope,revision:record.revision};
@@ -217,8 +284,8 @@ window.__ModuleLoader__.load({
           h('div', {className: 'vox-memory-row vox-memory-toolbar'},
             h('label', {htmlFor: 'vox-memory-scope-select'}, '查看作用域',
               h('select', {
-                id: 'vox-memory-scope-select', className: 'vox-memory-select', value: scope,
-                onChange: (event) => { setScope(event.target.value); setReview(false);setConflicts([]);setRevisions(null);setSourceId('');setEditing(null); setDeleting(null); setWipeText(''); },
+                id: 'vox-memory-scope-select', className: 'vox-memory-select', value: scope,disabled:orgRunning,
+                onChange: (event) => { setScope(event.target.value); setReview(false);setOrganizationError(null);setRevisions(null);setSourceId('');setEditing(null); setDeleting(null); setWipeText(''); },
               }, scopeOptions)),
             h('button', {type: 'button', className: 'vox-memory-btn', disabled: loading, onClick: () => setReload((v) => v + 1)}, loading ? '刷新中…' : '刷新')),
           h('div', {className: 'vox-memory-stats'},
@@ -233,10 +300,10 @@ window.__ModuleLoader__.load({
         h('section',{className:'vox-memory-card'},
           h('h2',null,'手动整理记忆'),h('p',null,'仅整理当前作用域的事实和偏好，不读取聊天记录。不会自动整理。'),
           review?h('div',{className:'vox-memory-notice'},h('p',null,'将把 '+records.filter(r=>r.kind!=='instruction').length+' 条有效事实和偏好发送给 '+(state.model?.provider??'')+' / '+(state.model?.model??'')+'。若为云模型，文本会离开本机。仅调用一次，校验后执行。'),
-            h('button',{type:'button',className:'vox-memory-btn',disabled,onClick:()=>act({type:'organize',manual:true,scope,provider:state.model.provider,model:state.model.model,requestId:crypto.randomUUID()},()=>setReview(false))},'确认调用一次并整理'),
+            h('button',{type:'button',className:'vox-memory-btn',disabled,onClick:startOrganization},'确认调用一次并整理'),
             h('button',{type:'button',className:'vox-memory-btn',disabled,onClick:()=>setReview(false)},'取消')):
-            h('button',{type:'button',className:'vox-memory-btn',disabled:disabled||!state.model||!records.some(r=>r.kind!=='instruction'),onClick:()=>setReview(true)},'去重 / 去矛盾'),
-          ...conflicts.map((c,i)=>h('p',{key:i},c.ids.join('、')+'：'+c.reason))),
+            h('button',{type:'button',className:'vox-memory-btn',disabled:disabled||!state.model||!records.some(r=>r.kind!=='instruction'),onClick:()=>setReview(true)},orgRunning?'整理进行中…':'去重 / 去矛盾'),
+          ...organizationFeedback),
         h('section',{className:'vox-memory-card'},
           h('h2',null,'DSH 历史访问授权'),h('p',null,'不是长期记忆。只分享指定的普通会话给此作用域的小紫，在你要求回顾时可返回引文。撤销不删除已在对话中显示的引文。'),
           h('label',null,'普通 DSH 会话 ID ',h('input',{value:sourceId,disabled,onChange:e=>setSourceId(e.target.value)})),

@@ -1,4 +1,4 @@
-# 小紫记忆 v2｜本地交付与验收
+# 小紫记忆 v3｜本地交付与验收
 
 基线：Windows，feature/plugin 初版起点 `067e833`，有效 preset 修复起点 `6d74653`；DeepSeek Harness 安装版 0.3.0-rc.5。下列复验均使用合成记录，未调用云端模型、打开麦克风、修改日用 DSH profile 或打包发布。
 
@@ -11,7 +11,7 @@
 | T3 授权历史回顾 | 不扫描会话目录；指定普通会话授权前 0 → 授权后 1 段带来源的中文引文 → 撤权后 0；源 Session 全部事件 JSON 前后一致 | `src/dsh/recall.js`；使用真实 sessionQuery/工作区登记/普通 Session；历史工具在真实原生 Agent 的注册表取出，其调用参数由测试传入，**没有假装实测模型会自行选择该工具** |
 | T4 用户可见管理 | owner 可在设置页新增、修改、撤回、删除、看修订/证据、控制授权/作用域；校验期望版本 | `client.js`、`src/dsh/admin.js`；真实 Connection HTTP RPC，加前端组件交互测试（非视觉/像素验收）。v1 提案仍可确认/拒绝，模型不再注册提案/写入工具 |
 | T5 严格一次手动整理 | 仅在二次确认后对指定 provider/model 装配并 dispatch 一次；不进入 Agent 工具循环；模糊矛盾保持原文 | `src/dsh/maintenance.js`、`src/core/organize.js`；校验失败、未知 ID、越域、重复动作、陈旧修订、取消迟到和 provider 出错测试；模拟落盘中断后读视图仍完整、重开恢复 |
-| T6 隔离验收与回归 | 当前全量 **98/98 通过**，其中记忆包 **55/55**；多进程实际 RC.5 模式切换、恢复、重启与队列证明通过；此前原语音流式协议亦通过 | `tests/integration/dsh-memory-smoke.mjs`、`rc5-memory-fixture.mjs`；原语音 stub worker 接收两段，第一段早于生成完成，播放回执只记录一次 |
+| T6 隔离验收与回归 | 当前全量 **113/113 通过**，其中记忆包 **70/70**；多进程实际 RC.5 模式切换、恢复、重启与队列证明通过；此前原语音流式协议亦通过 | `tests/integration/dsh-memory-smoke.mjs`、`rc5-memory-fixture.mjs`；原语音 stub worker 接收两段，第一段早于生成完成，播放回执只记录一次 |
 
 ## 一次真实宿主实验的计数
 
@@ -35,16 +35,33 @@
 
 该隔离实验不表示已经修复任何实际安装的旧插件或回补旧会话。需部署修复版本并重新验证；之前未入队的消息不会由重启补写，请用户在有效小紫会话中重新陈述或手动添加。
 
+## 手动整理运行账本与真实 Messages 协议回归（421792a 后）
+
+旧实现仅持久保存 startedAt 和 scope。它不足以断言旧请求真实 dispatch、失败原因或是否成功；不能把未见记录变化解释成已成功。新域版本 v3 保留这些旧请求为可见「结果未确认」且防重放。
+
+核对安装 RC.5 源码：DeepSeek Account 与 API Key 共用 Messages adapter；公开 prepareCall 的 configure 回调得到捕获的模型能力，适配器可显式设 thinking off；GenerateOptions/serialize 没有 response_format/json_schema 参数。协议将 end_turn/stop_sequence 转为 stop，max_tokens 为 max-tokens，thinking 与正文分别传递，usage 在终止之前。故采用单次准备时能力选择、完整流校验、严格的单一 JSON（允许单个完整围栏）。不假定真实账户哪一次失败，未重新调用它。
+
+`tests/integration/rc5-organization-proof.mjs` 在独立临时 DSH_HOME，用安装版实际 DeepSeek Messages adapter、loopback SSE peer、合成记忆和合成凭据，以真实 owner Connection RPC 验证：
+- 先创建 v2 started-only 账本，再挂载 v3，旧结果呈未知且不重试。
+- 六次确认分别得到六次实际本地 HTTP POST：成功合并（精确补充 + 模型语义去重，更新 4 条，保留 1 组不同编号冲突）、非法 JSON、max_tokens 截断、adapter idle timeout、HTTP 429、客户端 RPC 取消。空白的 thinking 内容与正文分离，不写入记忆或账本；八千级输出预算，实际路由 thinking=disabled。
+- 并发、重复 requestId 均未再 POST；失败/取消不改记录；提供商错误码是固定安全码（429 → RATE_LIMITED），无原始 provider 文本写入运行记录。
+- 再启动真实宿主，成功和失败状态仍可查询、旧账本仍未知、四条活跃合成记忆保持，重复请求无新 dispatch。
+
+单测覆盖运行阶段写入顺序、准确重复、语义合并守卫、不同相对有效时间、未明确更正的冲突、严格 JSON 围栏、超时/取消/迟到结果、owner/作用域边界、WAL 记录写失败和终态账本写失败、未知提交锁、设置卡片二次点击及阶段/结果展示。检查点错误的故障注入是单测，不声称实际损坏了真实宿主存储。
+
+限制：这是真实安装版 Messages 协议和本地 HTTP mock，不是 DeepSeek 云账户真实服务试验；账户目录获取/登录和真实供应商输出未调用。本次并未读取或重新提交任何之前真实请求中的记忆文本。
+
 ## 复现（Windows PowerShell，仓库根）
 
 ```powershell
 node --test packages/dsh-memory/test/*.test.mjs packages/dsh-companion/test/*.test.mjs tests/windows-duplex.test.mjs tests/speech-contract.test.mjs
 node tests/integration/dsh-memory-smoke.mjs "D:/DeepSeek Harness"
+node tests/integration/rc5-organization-proof.mjs "D:/DeepSeek Harness"
 node packages/dsh-companion/test/manual/rc5-stream-proof.mjs "D:/DeepSeek Harness"
 git diff --check
 ```
 
-Node 需支持 ESM、AbortSignal.any/timeout 与 Array.findLast；本次 Node 24。测试自动建临时 home 并清理；第一项不需 DSH。真实 profile、远程模型、设备端录放、macOS 和前端像素级观感不在本次验证内。二次确认界面明确提醒：选择云供应商时，执行手动整理会把所列活动记忆发送给它。
+Node 需支持 ESM、AbortSignal.any/timeout 与 Array.findLast；本次 Node 24。原流式 voice proof 需 dictionary 路径；本次用临时合成字典和 mock worker 复测通过（无原素材，无真实声卡）。测试自动建临时 home 并清理；第一项不需 DSH。真实 profile、远程模型、设备端录放、macOS 和前端像素级观感不在本次验证内。二次确认界面明确提醒：选择云供应商时，执行手动整理会把所列活动记忆发送给它。
 
 ## 边界和取舍
 

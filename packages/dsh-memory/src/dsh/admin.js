@@ -19,7 +19,7 @@ function publicState(engine) {
     const previews = {};
     for (const scope of scopes) previews[scope] = engine.promptForScopeSync(scope).text;
     return {
-      schemaVersion: 2,
+      schemaVersion: 3,
       inactive:allRecords.filter(r=>r.state!=='active'),
       scopes,
       records: records.map((record) => JSON.parse(JSON.stringify(record))),
@@ -126,6 +126,12 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope}) {
     }
     try {
       if (endpoint === 'state') return {ok:true,value:{...await publicState(engine),grants:historyAccess?.list()??[],model:organizer?.target()??null}};
+      if(endpoint==='organization-status'){
+        if(!organizer)throw new MemoryError('UNAVAILABLE','Manual organization is not available.');
+        const scope=requireScope(payload?.scope,(await publicState(engine)).scopes);
+        if(payload.requestId!==undefined&&(typeof payload.requestId!=='string'||!/^[a-zA-Z0-9-]{12,64}$/u.test(payload.requestId)))throw new MemoryError('INVALID_INPUT','Invalid manual request ID.');
+        return {ok:true,value:organizer.status(scope,payload.requestId)};
+      }
       if(endpoint==='history'){const rows=await engine.history(payload.id);if(rows[0]?.scope!==payload.scope)throw new MemoryError('FORBIDDEN','Out of scope.');return {ok:true,value:rows}}
       if (endpoint === 'action') return {ok: true, value: await action(payload,signal)};
       return {ok: false, error: {code: 'NOT_FOUND', message: `Unknown memory endpoint: ${String(endpoint)}`, details: {}}};

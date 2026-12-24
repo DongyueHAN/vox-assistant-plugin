@@ -57,14 +57,15 @@ export async function apply(root, rawConfig = {}) {
       revisions: domain.table('revisions'),
       candidates: domain.table('candidates'),
       writes: domain.table('writes'),
-      bindings: domain.table('bindings'), maintenance: domain.table('maintenance'), forgotten:domain.table('forgotten'),
+      bindings: domain.table('bindings'), runs:domain.table('runs'), maintenance: domain.table('maintenance'), forgotten:domain.table('forgotten'),
     },
     injectionChars: Number.isFinite(config.injectionChars) ? config.injectionChars : DEFAULT_CONFIG.injectionChars,
   });
 
-  await engine.recover();
+  await engine.recover().catch(()=>root.logger?.warn?.('[vox-memory] Maintenance checkpoint pending; private writes remain blocked until recovery.'));
   const historyAccess=createHistoryAccess({grants:domain.table('grants'),query:()=>root.get?.('sessionQuery'),workspace:()=>root.get?.('workspaceRegistry'),presetOf:agent=>livePreset(agent,root.get?.('agentPresets'))});
   const organizer=createOrganizer({engine,runs:domain.table('runs'),route:()=>root.get?.('agentDefaultModel')?.currentSelection(),llm:()=>root.get?.('llm')});
+  await organizer.recover();
   const attachments = new Map();
   const eventChains = new Map();
   const pendingBindings=new WeakMap();
@@ -477,6 +478,7 @@ export async function apply(root, rawConfig = {}) {
     disposed = true;
     for (const sessionId of [...attachments.keys()]) detach(sessionId);
     await Promise.allSettled([...pendingBindingJobs,...eventChains.values()]);
+    await organizer.close();
     await domain.close();
   });
 
