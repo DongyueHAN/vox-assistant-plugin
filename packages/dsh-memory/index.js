@@ -3,6 +3,8 @@ import {
   createMemoryEngine,
 } from './src/core/index.js';
 import {learnUserStatement,ownerUser,ownerTurn} from './src/dsh/learn.js';
+import {livePreset,recordedPreset,XIAOZI_PRESET} from './src/dsh/preset.js';
+import {writeEvidence} from './src/dsh/write-evidence.js';
 import {createHistoryAccess,historyTool} from './src/dsh/recall.js';
 import {createOrganizer} from './src/dsh/maintenance.js';
 import {memoryDomainSpec} from './src/dsh/schema.js';
@@ -23,10 +25,6 @@ function messageText(message) {
     .map((block) => block.text ?? '').join('\n');
 }
 
-function reasonCompleted(reason) {
-  return reason?.kind === 'completed';
-}
-
 function errorText(error) {
   return error instanceof Error ? error.stack ?? error.message : String(error);
 }
@@ -44,10 +42,6 @@ function turnBoundary(ctx, session) {
   }
 }
 
-function sessionPreset(agent, override) {
-  if (override !== undefined) return override;
-  return agent.session?.header?.agentPreset ?? null;
-}
 
 /**
  * The host half of Vox Memory. The session log stays DSH's; this plugin stores
@@ -69,27 +63,35 @@ export async function apply(root, rawConfig = {}) {
   });
 
   await engine.recover();
-  const historyAccess=createHistoryAccess({grants:domain.table('grants'),query:()=>root.get?.('sessionQuery'),workspace:()=>root.get?.('workspaceRegistry')});
+  const historyAccess=createHistoryAccess({grants:domain.table('grants'),query:()=>root.get?.('sessionQuery'),workspace:()=>root.get?.('workspaceRegistry'),presetOf:agent=>livePreset(agent,root.get?.('agentPresets'))});
   const organizer=createOrganizer({engine,runs:domain.table('runs'),route:()=>root.get?.('agentDefaultModel')?.currentSelection(),llm:()=>root.get?.('llm')});
   const attachments = new Map();
   const eventChains = new Map();
+  const pendingBindings=new WeakMap();
+  const pendingBindingJobs=new Set();
   let disposed = false;
+
+  const presetOf=agent=>livePreset(agent,root.get?.('agentPresets'));
+  const eligible=agent=>!disposed&&!!agent&&root.agents.get(String(agent.id))===agent&&
+    config.presetBindings.includes(XIAOZI_PRESET)&&presetOf(agent)===XIAOZI_PRESET;
 
   function hasScope(sessionId,scope){
     return scope===PERSONAL_SCOPE||!!root.get?.('workspaceRegistry')?.list().some(w=>scope==='workspace:'+encodeURIComponent(w.id)&&w.sessionIds.includes(sessionId));
   }
   async function bindFromSettings(sessionId,scope){
     const agent=root.agents.get(sessionId);
-    if(!agent||sessionPreset(agent)!=='vox-companion'||!attachments.has(sessionId)||!hasScope(sessionId,scope))
+    if(!eligible(agent)||!attachments.has(sessionId)||!hasScope(sessionId,scope))
       throw new MemoryError('SCOPE_DENIED','请先打开小紫会话；只能绑定个人或该会话所属工作区。');
     if(engine.bindingFor(sessionId)?.scope!==scope && agent.session.snapshotEvents().some(e=>e.type==='user/message'||e.type==='assistant/message'))
       throw new MemoryError('NEW_SESSION_REQUIRED','此会话已有原生上下文。请新建空白小紫会话，再绑定新作用域。');
-    const binding=await engine.bindSession(sessionId,scope,{source:'user'});attach(agent,binding);
+    const binding=await engine.bindSession(sessionId,scope,{source:'user'});
+    if(!eligible(agent)){detach(sessionId,agent);throw new MemoryError('SCOPE_DENIED','小紫会话的有效模式已变化，未授予读取权限。');}
+    attach(agent,binding);
   }
 
-  function detach(sessionId) {
+  function detach(sessionId,agent) {
     const current = attachments.get(sessionId);
-    if (!current) return;
+    if (!current || (agent&&current.agent!==agent)) return;
     attachments.delete(sessionId);
     for (const dispose of current.disposers.reverse()) {
       try {
@@ -101,9 +103,10 @@ export async function apply(root, rawConfig = {}) {
   }
 
   function attach(agent, binding) {
+    if(!eligible(agent))return;
     const sessionId = String(agent.id);
     const current = attachments.get(sessionId);
-    if (current?.scope === binding.scope) return;
+    if (current?.agent===agent&&current.scope === binding.scope) return;
     detach(sessionId);
     const scopedTools = agent.ctx?.tools ?? agent.ctx?.get?.('tools');
     const scopedPrompt = agent.ctx?.systemPrompt ?? agent.ctx?.get?.('systemPrompt');
@@ -116,14 +119,18 @@ export async function apply(root, rawConfig = {}) {
     let cachedTurn;
     let cachedText;
     const tools = buildScopedMemoryTools({ctx: root, engine, scope, agent});
-    const currentScope=()=>attachments.get(sessionId)?.scope===scope && engine.bindingFor(sessionId)?.scope===scope &&
+    const attachment={agent,scope,disposers:[],gate:null,currentScope:null};
+    const currentScope=()=>attachments.get(sessionId)===attachment && eligible(agent) && engine.bindingFor(sessionId)?.scope===scope &&
       hasScope(sessionId,scope);
     const gate={turn:null,allowed:false};
     const hostRefresh=typeof scopedPrompt.context==='function';
     if(root.get?.('sessionQuery')&&root.get?.('workspaceRegistry'))tools.push(historyTool(historyAccess,agent,scope,currentScope));
     const disposers=tools.map(tool=>scopedTools.register({...tool,execute(args,exec){
       if(!currentScope()||!ownerTurn(agent))throw Error('Memory unavailable outside the bound owner turn.');
-      return tool.execute(args,exec);
+      return Promise.resolve(tool.execute(args,exec)).then(value=>{
+        if(!currentScope()||!ownerTurn(agent))throw Error('Memory access changed during this request.');
+        return value;
+      });
     }}));
     disposers.push((hostRefresh?scopedPrompt.context.bind(scopedPrompt):scopedPrompt.section.bind(scopedPrompt))({
       required:true,
@@ -143,24 +150,27 @@ export async function apply(root, rawConfig = {}) {
       },
       interpolate: false,
     }));
-    attachments.set(sessionId, {scope, disposers,gate,currentScope});
+    Object.assign(attachment,{disposers,gate,currentScope});
+    attachments.set(sessionId,attachment);
   }
 
-  async function consider(agent, {preset} = {}) {
-    if (disposed) return;
+  async function consider(agent) {
     const sessionId = String(agent.id);
-    const currentPreset = sessionPreset(agent, preset);
-    const allowsPreset = currentPreset==='vox-companion' && config.presetBindings.includes(currentPreset);
-    if(!allowsPreset){detach(sessionId);return;} // preserve old bindings as dormant data, not permissions
+    if(!eligible(agent)){detach(sessionId,agent);return;}
     const existing = engine.bindingFor(sessionId);
-    if (existing) {
-      attach(agent, existing);
-      return;
-    }
-    if (allowsPreset) {
-      const binding = await engine.bindSession(sessionId, PERSONAL_SCOPE, {source: 'preset'});
-      attach(agent, binding);
-    }
+    if(existing){attach(agent,existing);return;}
+    const inflight=pendingBindings.get(agent);
+    if(inflight)return inflight;
+    // Selection emits synchronously, but the new binding is a durable write.
+    // Install the guarded declarations now so RC.5's next ToolStep captures
+    // them. No text, history or writes are available before the binding exists.
+    attach(agent,{scope:PERSONAL_SCOPE});
+    const pending=engine.bindSession(sessionId,PERSONAL_SCOPE,{source:'preset'}).then(binding=>{
+      if(eligible(agent))attach(agent,binding);
+      else detach(sessionId,agent);
+    }).catch(error=>{detach(sessionId,agent);throw error;}).finally(()=>{pendingBindings.delete(agent);pendingBindingJobs.delete(pending)});
+    pendingBindings.set(agent,pending);pendingBindingJobs.add(pending);
+    return pending;
   }
 
   function oneLine(text, max = 180) {
@@ -207,7 +217,7 @@ export async function apply(root, rawConfig = {}) {
         const action = (words.shift() || 'help').toLowerCase();
         const rest = String(rawInput ?? '').trim().slice(action.length).trim();
         try {
-          if(sessionPreset(agent)!=='vox-companion'||!attachments.has(sessionId)||root.get?.('invocation')?.peer?.principal?.kind!=='owner') return {kind:'error',text:'Owner identity is unavailable here. Use Settings → 小紫记忆 inside your owner client.'};
+          if(!eligible(agent)||!attachments.has(sessionId)||root.get?.('invocation')?.peer?.principal?.kind!=='owner') return {kind:'error',text:'Owner identity is unavailable here. Use Settings → 小紫记忆 inside your owner client.'};
           if (action === 'help' || action === '') return {kind: 'success', text: commandHelp()};
           if (action === 'bind') {
             const scope = rest;
@@ -317,9 +327,6 @@ export async function apply(root, rawConfig = {}) {
   function enqueueEvent(work, label) {
     // Calls are chained per session so a user/message directive is durably queued
     // before a fast turn/end can settle it.
-    for (const [sessionId, tail] of eventChains) {
-      if (!attachments.has(sessionId)) eventChains.delete(sessionId);
-    }
     const key = work.sessionId;
     const previous = eventChains.get(key) ?? Promise.resolve();
     const next = previous.then(work.run).catch((error) => {
@@ -330,46 +337,40 @@ export async function apply(root, rawConfig = {}) {
     eventChains.set(key, next);
   }
 
-  async function settleTurn(sessionId, turn, reason) {
-    const writes = await engine.listWrites({state: 'queued'});
-    for (const write of writes) {
-      if (write.source?.sessionId !== sessionId || write.source?.turn !== turn) continue;
-      if (reasonCompleted(reason)&&hasScope(sessionId,write.scope)&&attachments.get(sessionId)?.scope===write.scope&&engine.bindingFor(sessionId)?.scope===write.scope) {
-        await engine.completeWrite(write.id);
-      } else {
-        await engine.discardWrite(write.id);
-      }
+  async function resolveWrite(write,snap){
+    const sessionId=write.source?.sessionId, current=root.agents.get(sessionId);
+    // A newer live composition must also agree. Disposed/reopened owners
+    // are allowed to settle a proven successful old turn.
+    const scopeAllowed=hasScope(sessionId,write.scope)&&engine.bindingFor(sessionId)?.scope===write.scope&&
+      config.presetBindings.includes(XIAOZI_PRESET)&&(!current||eligible(current));
+    const decision=scopeAllowed?writeEvidence(snap.session,snap.events,write):'discard';
+    if(decision==='complete')await engine.completeWrite(write.id);
+    else if(decision==='discard')await engine.discardWrite(write.id);
+  }
+
+  async function settleTurn(session,turn) {
+    const sessionId=String(session.id);
+    const newest=root.agents.get(sessionId)?.session??session;
+    const snap={session:newest.header,events:newest.snapshotEvents()};
+    for(const write of await engine.listWrites({state:'queued'})){
+      if(write.source?.sessionId===sessionId&&write.source.turn===turn)await resolveWrite(write,snap);
     }
   }
 
   async function reconcileQueued() {
-    const queued = await engine.listWrites({state: 'queued'});
-    if (queued.length === 0) return;
     const query = root.get?.('sessionQuery');
-    for (const write of queued) {
-      const sessionId = write.source?.sessionId;
-      const turn = write.source?.turn;
-      if (!sessionId || !Number.isInteger(turn)) continue;
-      let events;
-      try {
+    for (const write of await engine.listWrites({state:'queued'})) {
+      const sessionId=write.source?.sessionId;
+      if(!sessionId||!Number.isInteger(write.source.turn))continue;
+      // Serialize cold recovery with writes or cancellation from the same
+      // Session; never re-scan other user messages to invent new writes.
+      enqueueEvent({sessionId,run:async()=>{
+        const queued=(await engine.listWrites({state:'queued'})).find(x=>x.id===write.id);
+        if(!queued)return;
         const live=root.agents.get(sessionId)?.session;
         const snap=live?{session:live.header,events:live.snapshotEvents()}:await query?.readSession?.(sessionId);
-        if(!snap)continue;
-        if(snap.session.agentPreset!=='vox-companion'||!hasScope(sessionId,write.scope)||engine.bindingFor(sessionId)?.scope!==write.scope){await engine.discardWrite(write.id);continue}
-        events=snap.events;
-      } catch (error) {
-        logError(root, `reading session ${sessionId} for queued memory`, error);
-      }
-      if (!events) continue;
-      const sourceEvent = events.find((event) => event.seq === write.source.seq && event.type === 'user/message');
-      if (!sourceEvent||!ownerUser(sourceEvent.data)||messageText(sourceEvent.data)!==write.source.quote||!learnUserStatement(write.source.quote)) {
-        await engine.discardWrite(write.id);
-        continue;
-      }
-      const end = events.find((event) => event.type === 'turn/end' && event.data?.turn === turn);
-      if (!end) continue;
-      if (reasonCompleted(end.data.reason)) await engine.completeWrite(write.id);
-      else await engine.discardWrite(write.id);
+        if(snap)await resolveWrite(queued,snap);
+      }},'reconciling queued memory');
     }
   }
 
@@ -377,8 +378,17 @@ export async function apply(root, rawConfig = {}) {
   // Read the trusted inbox source at pre-step; required runtime context is then
   // refreshed by DSH before dispatch. Never borrow the previous turn's owner.
   root.on('agent/pre-step',async ({agent,messages,turn,step},next)=>{
-    const binding=attachments.get(String(agent.id));if(!binding)return next();
-    if(!binding.currentScope())return {kind:'reject'};
+    if(!eligible(agent)){
+      const sessionId=String(agent.id),wasAttached=attachments.get(sessionId)?.agent===agent;
+      detach(sessionId,agent);
+      // A real ordinary composition can proceed without memory. During a
+      // mismatch on an already private Session, don't send its old context.
+      if(presetOf(agent)===null&&(wasAttached||recordedPreset(agent.session?.header,agent.session?.snapshotEvents())===XIAOZI_PRESET))return {kind:'reject'};
+      return next();
+    }
+    await consider(agent);
+    const binding=attachments.get(String(agent.id));
+    if(!binding?.currentScope())return {kind:'reject'};
     const human=messages.filter(m=>m.source?.kind==='user');
     const continuing=step>1&&binding.gate.turn===turn&&binding.gate.allowed;
     binding.gate.allowed=human.length?human.every(ownerUser):continuing;
@@ -394,20 +404,20 @@ export async function apply(root, rawConfig = {}) {
   });
   root.on('agent-preset/selected', (sessionId, preset) => {
     // A later switch back must not resurrect an interrupted Xiaozi write.
-    if(preset!=='vox-companion')enqueueEvent({sessionId,run:async()=>{
+    if(preset!==XIAOZI_PRESET){detach(String(sessionId));enqueueEvent({sessionId:String(sessionId),run:async()=>{
       for(const w of await engine.listWrites({state:'queued'}))if(w.source?.sessionId===sessionId)await engine.discardWrite(w.id);
-    }},'discarding queued writes after preset change');
+    }},'discarding queued writes after preset change');}
     const agent = root.agents.get(sessionId);
-    if (agent) void consider(agent, {preset}).catch((error) => logError(root, `preset binding ${agent.id}`, error));
+    if (agent) void consider(agent).catch((error) => logError(root, `preset binding ${agent.id}`, error));
   });
   root.on('agent/disposed', ({agent}) => {
-    detach(String(agent.id));
+    detach(String(agent.id),agent);
   });
 
   root.on('session/event', (session, event) => {
     const sessionId = String(session.id);
     const bound=attachments.get(sessionId);
-    if(!bound||session.header?.agentPreset!=='vox-companion')return;
+    if(!bound||bound.agent?.session!==session||!eligible(bound.agent))return;
     if (event.type === 'user/message') {
       if (!bound.currentScope()||!ownerUser(event.data)) return;
       const text = messageText(event.data);
@@ -436,7 +446,7 @@ export async function apply(root, rawConfig = {}) {
       bound.gate.allowed=false;
       enqueueEvent({
         sessionId,
-        run: async () => settleTurn(sessionId, event.data.turn, event.data.reason),
+        run: async () => settleTurn(session, event.data.turn),
       }, `settling turn in ${sessionId}`);
     }
   });
@@ -466,7 +476,7 @@ export async function apply(root, rawConfig = {}) {
   root.effect(() => async () => {
     disposed = true;
     for (const sessionId of [...attachments.keys()]) detach(sessionId);
-    await Promise.allSettled([...eventChains.values()]);
+    await Promise.allSettled([...pendingBindingJobs,...eventChains.values()]);
     await domain.close();
   });
 

@@ -1,7 +1,8 @@
 import {assertScope, stableId, fail} from '../core/model.js';
 import {ownerUser} from './learn.js';
+import {livePreset,ordinaryObservation,XIAOZI_PRESET} from './preset.js';
 const key=(scope,id)=>stableId('grant',JSON.stringify([scope,id]));
-const ownerSource=h=>h&&!h.origin&&!h.parentSession&&!h.isSeeded&&!h.delegationDepth&&h.agentPreset!=='vox-companion'&&h.private!==true&&!['private','hidden','shared'].includes(h.visibility);
+const ownerSource=h=>h&&!h.origin&&!h.parentSession&&!h.isSeeded&&!h.delegationDepth&&h.private!==true&&!['private','hidden','shared'].includes(h.visibility);
 function grouping(ws,id){
   if(!ws?.list||!Array.isArray(ws.archivedSessionIds)||ws.archivedSessionIds.includes(id)) fail('HISTORY_DENIED','Session absent, archived or unavailable.');
   const groups=ws.list().filter(w=>w.sessionIds.includes(id));
@@ -9,7 +10,7 @@ function grouping(ws,id){
   return groups[0]?.id??null;
 }
 function textBlocks(content){return Array.isArray(content)?content.filter(x=>x.type==='text').map(x=>x.text).join(' '):typeof content==='string'?content:''}
-export function createHistoryAccess({grants,query,workspace,clock=Date.now}){
+export function createHistoryAccess({grants,query,workspace,clock=Date.now,presetOf=agent=>livePreset(agent)}){
   const registry=()=>workspace();
   function list(){return [...grants.entries()].map(([,r])=>r)}
   async function allow(scope,id){
@@ -17,17 +18,17 @@ export function createHistoryAccess({grants,query,workspace,clock=Date.now}){
     const ws=registry(),group=grouping(ws,id);
     if(scope!=='personal'&&scope!=='workspace:'+encodeURIComponent(group??''))fail('HISTORY_DENIED','Scope and source workspace do not match.');
     if(!query()?.observeSession)fail('UNAVAILABLE','Session Query service is not mounted.');
-    const observation=await query().observeSession(id,{projectionMode:'none'});
+    const observation=await query().observeSession(id,{projectionMode:'all'});
     try{
       const h=observation.header;
-      if(h.id!==id||!ownerSource(h)||grouping(registry(),id)!==group)fail('HISTORY_DENIED','Only explicit top-level ordinary sessions are eligible.');
+      if(h.id!==id||!ownerSource(h)||!ordinaryObservation(observation)||grouping(registry(),id)!==group)fail('HISTORY_DENIED','Only explicit top-level ordinary sessions are eligible.');
       if(list().filter(g=>g.scope===scope).length>=24&&!grants.get(key(scope,id)))fail('LIMIT','At most 24 sources per scope.');
       await grants.put(key(scope,id),{scope,sourceId:id,workspace:group,cwd:h.cwd??null,grantedAt:clock()});
     }finally{observation[Symbol.dispose]()}
   }
   async function revoke(scope,id){assertScope(scope);await grants.delete(key(scope,id))}
   function permitted(g,agent,scope){
-    if(!g||g.scope!==scope||g.sourceId===agent.id||agent.session.header?.agentPreset!=='vox-companion')return false;
+    if(!g||g.scope!==scope||g.sourceId===agent.id||presetOf(agent)!==XIAOZI_PRESET)return false;
     try{const ws=registry(), receiver=grouping(ws,agent.id);
       return grouping(ws,g.sourceId)===g.workspace&&(!receiver||receiver===g.workspace)&&
         (scope==='personal'||scope==='workspace:'+encodeURIComponent(g.workspace??''));
@@ -35,7 +36,7 @@ export function createHistoryAccess({grants,query,workspace,clock=Date.now}){
   }
   async function search(agent,scope,args,signal,stillBound=()=>true){
     const authorized=()=>{
-      if(!stillBound())return false;
+      if(!stillBound()||presetOf(agent)!==XIAOZI_PRESET)return false;
       const user=agent.session.snapshotEvents().findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user');
       if(!ownerUser(user?.data))return false;
       const ask=textBlocks(user.data.content);
@@ -48,12 +49,20 @@ export function createHistoryAccess({grants,query,workspace,clock=Date.now}){
     const matches=[];
     for(const g of list().filter(x=>permitted(x,agent,scope))){
       signal?.throwIfAborted();
-      const observation=await query().observeSession(g.sourceId,{projectionMode:'none'});
-      try{
-        const h=observation.header;
-        if(!authorized()||!permitted(g,agent,scope)||grants.get(key(scope,g.sourceId))?.grantedAt!==g.grantedAt||h?.id!==g.sourceId||!ownerSource(h)||(h.cwd??null)!==g.cwd)continue;
-      }finally{observation[Symbol.dispose]()}
+      const permittedSource=async()=>{
+        const observation=await query().observeSession(g.sourceId,{projectionMode:'all',signal});
+        try{
+          const h=observation.header;
+          return authorized()&&permitted(g,agent,scope)&&grants.get(key(scope,g.sourceId))?.grantedAt===g.grantedAt&&
+            h?.id===g.sourceId&&ownerSource(h)&&ordinaryObservation(observation)&&(h.cwd??null)===g.cwd;
+        }finally{observation[Symbol.dispose]()}
+      };
+      if(!await permittedSource())continue;
       const view=await query().readSurface(g.sourceId);
+      // readSurface intentionally omits log-only preset selections. Recheck
+      // the authoritative role on the live-preferred log, including any
+      // switch that happened while reading the body.
+      if(!await permittedSource())continue;
       if(!authorized()||grants.get(key(scope,g.sourceId))?.grantedAt!==g.grantedAt||!permitted(g,agent,scope))continue;
       if(view.session?.id!==g.sourceId||!ownerSource(view.session)||(view.session.cwd??null)!==g.cwd||view.inheritedEventCount!==0)continue;
       let owner=false;

@@ -1,6 +1,6 @@
 # 小紫记忆 v2｜本地交付与验收
 
-基线：Windows，feature/plugin 起点 `067e833`；DeepSeek Harness 安装版 0.3.0-rc.5；开发工作树未提交。验收数据都是合成记录。未打开真实用户历史或麦克风，没有调用云端模型、修改日用 DSH profile 或打包发布。
+基线：Windows，feature/plugin 初版起点 `067e833`，有效 preset 修复起点 `6d74653`；DeepSeek Harness 安装版 0.3.0-rc.5。下列复验均使用合成记录，未调用云端模型、打开麦克风、修改日用 DSH profile 或打包发布。
 
 ## 做到了什么
 
@@ -11,7 +11,7 @@
 | T3 授权历史回顾 | 不扫描会话目录；指定普通会话授权前 0 → 授权后 1 段带来源的中文引文 → 撤权后 0；源 Session 全部事件 JSON 前后一致 | `src/dsh/recall.js`；使用真实 sessionQuery/工作区登记/普通 Session；历史工具在真实原生 Agent 的注册表取出，其调用参数由测试传入，**没有假装实测模型会自行选择该工具** |
 | T4 用户可见管理 | owner 可在设置页新增、修改、撤回、删除、看修订/证据、控制授权/作用域；校验期望版本 | `client.js`、`src/dsh/admin.js`；真实 Connection HTTP RPC，加前端组件交互测试（非视觉/像素验收）。v1 提案仍可确认/拒绝，模型不再注册提案/写入工具 |
 | T5 严格一次手动整理 | 仅在二次确认后对指定 provider/model 装配并 dispatch 一次；不进入 Agent 工具循环；模糊矛盾保持原文 | `src/dsh/maintenance.js`、`src/core/organize.js`；校验失败、未知 ID、越域、重复动作、陈旧修订、取消迟到和 provider 出错测试；模拟落盘中断后读视图仍完整、重开恢复 |
-| T6 隔离验收与回归 | 本轮全量 **91/91 通过**，其中记忆包 **48/48**；多进程实际 RC.5 与原语音流式协议各通过 | `tests/integration/dsh-memory-smoke.mjs`、`rc5-memory-fixture.mjs`；原语音 stub worker 接收两段，第一段早于生成完成，播放回执只记录一次 |
+| T6 隔离验收与回归 | 当前全量 **98/98 通过**，其中记忆包 **55/55**；多进程实际 RC.5 模式切换、恢复、重启与队列证明通过；此前原语音流式协议亦通过 | `tests/integration/dsh-memory-smoke.mjs`、`rc5-memory-fixture.mjs`；原语音 stub worker 接收两段，第一段早于生成完成，播放回执只记录一次 |
 
 ## 一次真实宿主实验的计数
 
@@ -20,6 +20,20 @@
 - 三个原生 Session：小紫 A、普通会话、小紫 B。一共 **4 次正常 Agent 模型请求**和 **3 次 DSH 自带标题请求**。学习和向新会话注入：**额外模型请求 0 次**。
 - 触发一次整理：**额外模型请求 1 次**。同一手动 requestId 在宿主重启后重放：**额外 0 次**。两个重复记录变为一个活动记录和一个撤回记录，修订均在。
 - 合成语料“我喜欢纸质地图”：RC.5 默认 web profile 的原生全文索引配置为 `openAt: never`；没有为了记忆插件改动该设置。按授权的 readSurface 查询“纸质地图”“地图”“地图纸质”分别返回 1、1、0 条。未添加 G1 bigram、embedding 或整库索引；这是字面召回例，不是大型语料性能结论。
+
+## RC.5 有效 preset 回归（修复之后）
+
+宿主的不可变 session header 记录的是创建时模式，而不仅是当前模式。普通空白会话选择小紫形成有效 preset 变化；恢复时需要重新按当前组成注册。此次新增代码 `src/dsh/preset.js` / `write-evidence.js`，统一 live、重启与冷日志的角色/写入证据判断。
+
+扩展后的真实隔离测试共七个阶段（`seed-v1`、`exercise`、`restart`、`preset-switch`、`preset-restart`、`queued-fixture`、`queued-restart`），新增证据：
+
+- 实际 RC.5 AgentFactory 和 SessionController 创建 `standard` 会话，空白选择 `vox-companion`，初始 header 仍为 standard；首轮真实 mock 请求已列出记忆搜索工具，正常完成后自动记忆出现。通过公开 AgentHandle 释放原 Agent，再用原生 SessionController 恢复同会话：两个记忆搜索工具重新注册，再次写入成功。
+- 启动新宿主进程后恢复上述会话；memory 仍在请求上下文，新的自动写入成功。普通会话默认隔离；空白切小紫再切回 standard 后普通会话没有记忆工具/上下文且不学习。
+- 选择为小紫的来源不能被伪装成可授权的普通历史；选择为小紫的接收方可以按已授权普通来源回顾。已有授权若在读取过程中失效，拒绝相关引文。
+- 单独构造真实已完成的标准→小紫会话并模拟持久 queued checkpoint：插件重新启用后只恢复有证据的既存 queued 写入一次；同会话另一条没有入队的历史不补学。未完成、错轮或切离后复活等失败路径由新增单测覆盖。
+- 所有新增自然学习路径额外模型调用仍是 0 次；没有为修复增加权限或额外模型。
+
+该隔离实验不表示已经修复任何实际安装的旧插件或回补旧会话。需部署修复版本并重新验证；之前未入队的消息不会由重启补写，请用户在有效小紫会话中重新陈述或手动添加。
 
 ## 复现（Windows PowerShell，仓库根）
 

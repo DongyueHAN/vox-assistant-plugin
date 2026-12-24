@@ -22,9 +22,9 @@ try{
   if(init.status!==0)throw Error('Isolated profile init: '+String(init.stderr??init.error).slice(-700));
   const fixture=new URL('./rc5-memory-fixture.mjs',import.meta.url).href;
   const patch=join(home,'proof.patch.yml');
-  for(const phase of ['seed-v1','exercise','restart']){
+  for(const phase of ['seed-v1','exercise','restart','preset-switch','preset-restart','queued-fixture','queued-restart']){
   writeFileSync(patch,[
-    '- insert:', ...(phase==='seed-v1'?[]:['    - id: vox-memory-local','      name: '+JSON.stringify(new URL('../../packages/dsh-memory/index.js',import.meta.url).href)]),'    - id: vox-proof','      name: '+JSON.stringify(fixture),
+    '- insert:', ...(['seed-v1','queued-fixture'].includes(phase)?[]:['    - id: vox-memory-local','      name: '+JSON.stringify(new URL('../../packages/dsh-memory/index.js',import.meta.url).href)]),'    - id: vox-proof','      name: '+JSON.stringify(fixture),
     '    - id: preset-vox-memory-proof',"      name: '@deepseek-ai/dsh-agent-preset'",
     '      config:', '        id: vox-companion', '        name: Xiaozi', '        plugins: []','    - id: preset-vox-ordinary-proof',"      name: '@deepseek-ai/dsh-agent-preset'",'      config:','        id: vox-ordinary-proof','        name: Ordinary','        plugins: []',
     '- id: agent-default-model', '  config:', '    provider: vox-proof', '    model: mock','',

@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {memoryTables} from './helpers.mjs';
 import {learnUserStatement,ownerUser} from '../src/dsh/learn.js';
 import {createOrganizer} from '../src/dsh/maintenance.js';
+import {livePreset,ordinaryObservation} from '../src/dsh/preset.js';
 import {createHistoryAccess} from '../src/dsh/recall.js';
 import {createMemoryEngine} from '../src/core/index.js';
 import {createMemoryAdmin} from '../src/dsh/admin.js';
@@ -73,10 +74,11 @@ function historyFixture(){
  const source={id:'regular',agentPreset:'chat',cwd:'/fixture'},ev=(seq,type,data)=>({seq,type,data,time:seq});
  const msg=(seq,text,principal)=>ev(seq,'user/message',{source:{kind:'user',principal},content:[{type:'text',text}]});
  const surface={session:source,inheritedEventCount:0,events:[msg(1,'历史话题：纸质地图'),ev(2,'assistant/message',{message:{content:[{type:'reasoning',text:'纸质地图 HIDDEN'},{type:'text',text:'普通回答'}]}}),msg(3,'纸质地图 GUEST',{kind:'guest'}),ev(4,'assistant/message',{message:{content:[{type:'text',text:'纸质地图 OTHER'}]}})]};
- const query={observeSession:async()=>({header:source,[Symbol.dispose](){}}),readSurface:async id=>{reads.push(id);return surface}};
+ const sourceEvents=[];
+ const query={observeSession:async()=>({header:source,events:sourceEvents,inheritedEventCount:0,[Symbol.dispose](){}}),readSurface:async id=>{reads.push(id);return surface}};
  const ask=msg(1,'帮我回顾历史会话里的纸质地图');const agent={id:'xiaozi',session:{header:{agentPreset:'vox-companion'},snapshotEvents:()=>[ask]}};
  const access=createHistoryAccess({grants,query:()=>query,workspace:()=>ws});
- return {access,ask,agent,groups,ws,query,reads,source,surface,search:()=>access.search(agent,scope,{query:'纸质地图'},sig)};
+ return {access,ask,agent,groups,ws,query,reads,source,sourceEvents,surface,search:()=>access.search(agent,scope,{query:'纸质地图'},sig)};
 }
 test('history: no scanning or copies, explicit per-source grant, verbatim visible owner evidence only, revoke and isolation',async()=>{
  const f=historyFixture();assert.deepEqual((await f.search()).results,[]);assert.deepEqual(f.reads,[]);
@@ -117,4 +119,31 @@ test('delete prevents the original event from being resurrected and consults exp
  await assert.rejects(engine.forget(id,{scope:'workspace:other',revision:1}));await engine.forget(id,{scope,revision:1});
  assert.equal((await createMemoryEngine({tables}).queueWrite(input)).state,'discarded');assert.equal((await engine.list()).length,0);
  assert.doesNotMatch(JSON.stringify([...tables.forgotten.entries()]),/合成偏好/);
+});
+
+test('live role denies disagreement between projection and composition rather than trusting the initial header',()=>{
+ const agent={session:{header:{agentPreset:'standard'},snapshotEvents:()=>[{type:'agent-preset/selected',seq:1,data:{agentPreset:'vox-companion'}}]},ctx:{}};
+ assert.equal(livePreset(agent),'vox-companion');
+ assert.equal(livePreset(agent,{presetForSession:()=> 'vox-companion',composedPreset:()=> 'standard'}),null);
+ assert.equal(livePreset(agent,{presetForSession:()=> 'vox-companion',composedPreset:()=> 'vox-companion'}),'vox-companion');
+ assert.equal(livePreset(agent,{presetForSession(){throw Error('unavailable')},composedPreset:()=> 'vox-companion'}),null);
+});
+test('history: grant and later retrieval use the effective source role and switched receiver role',async()=>{
+ const f=historyFixture();
+ f.agent.session.header.agentPreset='standard';f.agent.session.snapshotEvents=()=>[
+  {seq:0,type:'agent-preset/selected',data:{agentPreset:'vox-companion'}},f.ask];
+ await f.access.allow(scope,'regular');assert.equal((await f.search()).results.length,1);
+ f.sourceEvents.push({seq:1,type:'agent-preset/selected',data:{agentPreset:'vox-companion'}});
+ await assert.rejects(f.access.allow(scope,'regular'));const before=f.reads.length;
+ assert.deepEqual((await f.search()).results,[]);assert.equal(f.reads.length,before);
+ // A blank switch back can be ordinary, but a source with prior private
+ // turns is never accepted, even if a foreign log were to switch later.
+ f.sourceEvents.push({seq:2,type:'turn/start',data:{turn:1}},{seq:3,type:'agent-preset/selected',data:{agentPreset:'chat'}});
+ await assert.rejects(f.access.allow(scope,'regular'));
+ f.agent.session.snapshotEvents=()=>[f.ask];await assert.rejects(f.search);
+});
+test('history: if source switches while body is read, the excerpt is discarded',async()=>{
+ const f=historyFixture();await f.access.allow(scope,'regular');const read=f.query.readSurface;
+ f.query.readSurface=async id=>{f.sourceEvents.push({seq:1,type:'agent-preset/selected',data:{agentPreset:'vox-companion'}});return read(id)};
+ assert.deepEqual((await f.search()).results,[]);
 });

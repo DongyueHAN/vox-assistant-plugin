@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {apply} from '../index.js';
 import {memoryTables} from './helpers.mjs';
+import {createMemoryEngine} from '../src/core/index.js';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function harness(config = {}) {
-  const tables = memoryTables();
+function harness(config = {}, tables = memoryTables()) {
   const listeners = new Map();
   const agents = new Map();
   const boundaries = new Map();
@@ -67,8 +67,8 @@ function harness(config = {}) {
       id,
       session,
       ctx: {
-        tools: {register(tool) { registrations.tools.push(tool); return () => {}; }},
-        systemPrompt: {section(section) { registrations.prompts.push(section); return () => {}; }},
+        tools: {register(tool) { registrations.tools.push(tool); return () => {const i=registrations.tools.indexOf(tool);if(i>=0)registrations.tools.splice(i,1)}; }},
+        systemPrompt: {section(section) { registrations.prompts.push(section); return () => {const i=registrations.prompts.indexOf(section);if(i>=0)registrations.prompts.splice(i,1)}; }},
       },
     };
     agents.set(id, agent);
@@ -86,12 +86,12 @@ function harness(config = {}) {
   }
 
   function startTurn(agent, text, turn = 1) {
-    const seq = agent.session.events.length + 1;
+    const seq = (agent.session.events.at(-1)?.seq??-1)+1;
     agent.session.events.push({type: 'turn/start', seq, data: {turn}});
     boundaries.set(String(agent.id), {
       openTurnStartSeq: seq, lastStepStartSeq: seq + 1, lastStepBoundary: null, lastTurn: turn,
     });
-    const userSeq = seq + 2;
+    const userSeq = seq + 1;
     agent.session.events.push({
       type: 'user/message', seq: userSeq,
       data: {role: 'user', content: [{type: 'text', text}], source: {kind: 'user'}},
@@ -111,6 +111,12 @@ function harness(config = {}) {
     await flush();
   }
 
+  async function select(agent,preset){
+    const seq=(agent.session.events.at(-1)?.seq??-1)+1;
+    agent.session.events.push({type:'agent-preset/selected',seq,data:{agentPreset:preset}});
+    await emit('agent-preset/selected',agent.id,preset);
+  }
+  async function close(agent){agents.delete(agent.id);await emit('agent/disposed',{agent});}
   async function command(agent, rawInput) {
     return commandHandler.handler({agent, rawInput, signal: new AbortController().signal});
   }
@@ -125,7 +131,7 @@ function harness(config = {}) {
     await loaded;
   }
 
-  return {emit,tables, commands, addAgent, created, startTurn, endTurn, command, start, dispose, root};
+  return {emit,select,close,tables, commands, addAgent, created, startTurn, endTurn, command, start, dispose, root};
 }
 
 function promptOf(registrations) {
@@ -229,4 +235,65 @@ test('guest/automatic first step is rejected and workspace rebinding cannot reus
  assert.equal((await h.command(agent,'bind workspace:A')).kind,'success');
  h.startTurn(agent,'我的母语是中文',3);await h.endTurn(agent,3);assert.equal([...h.tables.records.entries()][0][1].scope,'workspace:A');
  assert.equal((await h.command(agent,'bind personal')).kind,'error');await h.dispose();
+});
+test('standard creation → selected Xiaozi: first turn writes, restored header stays standard but tools and writes return',async()=>{
+ const h=harness();await h.start();
+ const a=h.addAgent('switched','standard');await h.created(a.agent);
+ assert.equal(a.registrations.tools.length,0);
+ await h.select(a.agent,'vox-companion');
+ // Native selection hook does not await storage; guarded declarations must
+ // already exist, and pre-step waits for the durable scope.
+ assert.ok(tool(a.registrations,'vox_memory_search'));
+ let served=0;await h.emit('agent/pre-step',{agent:a.agent,messages:[{source:{kind:'user'}}],turn:1,step:1},()=>{served++});assert.equal(served,1);
+ h.startTurn(a.agent,'记住：合成样本甲');await h.endTurn(a.agent);
+ assert.equal(h.tables.records.size,1);assert.equal(a.agent.session.header.agentPreset,'standard');
+ const events=[...a.agent.session.events],stale=tool(a.registrations,'vox_memory_search');
+ await h.close(a.agent);assert.equal(a.registrations.tools.length,0);
+ const restored=h.addAgent('switched','standard');restored.agent.session.events=events;await h.created(restored.agent);
+ assert.ok(tool(restored.registrations,'vox_memory_search'));
+ await assert.rejects(async()=>stale.execute({query:'合成样本甲'},{signal:new AbortController().signal}));
+ h.startTurn(restored.agent,'记住：合成样本乙',2);assert.match(promptOf(restored.registrations),/合成样本甲/);
+ await h.endTurn(restored.agent,2);assert.equal(h.tables.records.size,2);
+ await h.dispose();
+});
+test('blank switch back immediately removes memory, retains dormant binding, and old declarations cannot leak',async()=>{
+ const h=harness();await h.start();const a=h.addAgent('switchback','standard');await h.created(a.agent);
+ await h.select(a.agent,'vox-companion');await flush();
+ const stale=tool(a.registrations,'vox_memory_search'),oldPrompt=a.registrations.prompts[0];
+ await h.select(a.agent,'standard');assert.equal(a.registrations.tools.length,0);
+ assert.equal(oldPrompt.text(),'');assert.equal((await h.command(a.agent,'list')).kind,'error');
+ h.startTurn(a.agent,'记住：不应保存的普通文本');await h.endTurn(a.agent);assert.equal(h.tables.writes.size,0);
+ await assert.rejects(async()=>stale.execute({query:'秘密'},{signal:new AbortController().signal}));
+ assert.equal(h.tables.bindings.size,1);await h.dispose();
+});
+test('outstanding writes are discarded on preset exit even when reselected rapidly',async()=>{
+ const h=harness();await h.start();const a=h.addAgent('change-during','standard');await h.created(a.agent);
+ await h.select(a.agent,'vox-companion');await flush();
+ h.startTurn(a.agent,'记住：禁止复活的合成文本');await flush();
+ await h.select(a.agent,'standard');await h.select(a.agent,'vox-companion');await h.endTurn(a.agent);
+ assert.equal(h.tables.records.size,0);assert.equal([...h.tables.writes.entries()][0][1].state,'discarded');
+ await h.dispose();
+});
+test('recovery checks effective preset and own successful turn; never scans unqueued messages',async()=>{
+ const tables=memoryTables(),e=createMemoryEngine({tables}),logs=new Map();
+ const seed=async(id,events,expected)=>{
+  await e.bindSession(id,'personal',{source:'preset'});
+  const quote='记住：合成样本'+id,source={kind:'user',sessionId:id,seq:3,turn:1,quote};
+  const w=await e.queueWrite({scope:'personal',kind:'fact',text:'合成样本'+id,source,idempotencyKey:id});
+  logs.set(id,{session:{agentPreset:'standard'},events:[
+   {type:'agent-preset/selected',seq:1,data:{agentPreset:'vox-companion'}},
+   {type:'turn/start',seq:2,data:{turn:1}},
+   {type:'user/message',seq:3,data:{source:{kind:'user'},content:quote}},...events
+  ],expected,id:w.id});
+ };
+ const complete={type:'turn/end',seq:4,data:{turn:1,reason:{kind:'completed'}}};
+ await seed('correct',[complete],'applied');
+ await seed('exited',[complete,{type:'agent-preset/selected',seq:5,data:{agentPreset:'standard'}},{type:'agent-preset/selected',seq:6,data:{agentPreset:'vox-companion'}}],'discarded');
+ await seed('wrongturn',[{...complete,data:{turn:2,reason:{kind:'completed'}}}],'discarded');
+ await seed('failed',[{...complete,data:{turn:1,reason:{kind:'interrupted'}}}],'discarded');
+ await seed('pending',[],'queued');
+ const h=harness({},tables),get=h.root.get;h.root.get=n=>n==='sessionQuery'?{readSession:async id=>logs.get(id)}:get(n);
+ await h.start();for(let i=0;i<8;i++)await flush();
+ for(const data of logs.values())assert.equal(tables.writes.get(data.id).state,data.expected);
+ assert.equal(tables.records.size,1);await h.dispose();
 });

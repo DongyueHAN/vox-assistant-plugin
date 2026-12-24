@@ -10,11 +10,15 @@
 | 小紫的长期事实和偏好 | 专用 storageDomain `vox_memory` | 仅 `vox-companion` 可自动写入／读取其绑定作用域；owner 可在设置中修正。普通 DSH 不挂载工具或提示。 |
 | 操作权限及行为指令 | DSH 的权限系统／用户手动录入的显式 instruction | LLM、自动规则、历史回顾和整理均不能增加工具权限或自动创建指令。事实与偏好作为数据，并不提升为系统规则。 |
 
+## 有效 preset（不是创建时的 header）
+
+RC.5 允许空白普通会话在第一轮开始前选择小紫模式；不可变 `session.header.agentPreset` 仍可能是 `standard`。使用宿主 `agentPresets.presetForSession(session)` 的持久投影与 `agentPresets.composedPreset(agent.ctx)` 的当前 composition 判定；二者不一致时拒绝私有记忆。冷日志依据 `agent-preset/selected` 折叠有效角色。相同会话恢复时重新挂载受绑定保护的工具/上下文，旧 Agent 实例的工具引用不能继续使用。切回普通模式（宿主仅允许空白时切换）立即停止记忆访问，已有绑定只是历史数据，不授予权限。授权普通历史也要按该有效角色复核，不能把已成为小紫的会话当作普通来源。
+
 ## 自动链路（不新增 LLM 调用）
 
 1. 只在有效小紫绑定上处理 DSH 已写入的 `user/message`，要求直接用户来源且 principal 为 owner（或 RC.5 本地 owner 表示）。不学习 assistant、runtime-context、工具输出、其他人的话或普通 DSH。
 2. 使用本地闭合规则：明确“记住：…”、一人称稳定偏好/事实、带长期限定词的窄格式纠正。保留用户原文，不预测新事实，不因“同一方面表达两次”晋升。不将单次“简短一点”泛化；拒绝常见的引语、转述、假设、临时例外、疑问、凭证和权限语句。规则不是一般语言理解或全量隐私识别器，复杂表述可以在设置里手填。
-3. 每个来源用 Session ID + Event Seq + 写入通道构建幂等键；同一事件重放至多一次，两个独立的相同陈述可以共存。生成 queued write，成功 `turn/end:completed` 才晋升；取消／错误／被阻止／范围已改变则不生效。重启只对已排队的特定来源重新检查，不扫描普通历史。
+3. 每个来源用 Session ID + Event Seq + 写入通道构建幂等键；同一事件重放至多一次，两个独立的相同陈述可以共存。生成 queued write，成功 `turn/end:completed` 才晋升；取消／错误／被阻止／范围已改变则不生效。重启只对已排队的特定来源重新检查原文、source seq、该轮起止、来源处及当前有效 preset；离开小紫后仍未完成的写入不得复活。不补写旧版本曾忽略而未入队的消息，也不扫描普通历史。
 4. 数据行保留 `id,scope,kind,state,text,revision,source,createdAt,updatedAt,validFrom,validTo`。自动记录附 `source.sessionId,seq,turn,quote,rule` 及可用的事件时间。有效时间与记录时间分开；没有可靠的生效日期时用观察/记录时间，不从自然语言猜日期。事实和偏好会从后续小紫 turn 注入，受字符预算限制；回顾或读数据库本身不等于模型已经看见。
 5. RC.5 在真正提交 user/message 前组装提示。因此先用 `agent/pre-step` 审核待接纳的消息来源，再让宿主刷新受作用域限制的运行时上下文。非 owner 的新 turn 不得借此前上下文继续运行。宿主已下发给用户/模型的内容、以及过去已经写入 DSH 对话的上下文，无法由删除记忆追回。
 
