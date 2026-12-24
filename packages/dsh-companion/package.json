@@ -17,17 +17,35 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-api-remote-access",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-session-status",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-primitives",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
     }
   },
   "files": [
     "index.js",
     "client.js",
     "src",
+    "voice",
+    "vendor",
+    "native",
+    "demo",
     "cordis.patch.yml",
     "locale",
     "README.md",
-    "icon.svg"
+    "icon.svg",
+    "macos"
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs"

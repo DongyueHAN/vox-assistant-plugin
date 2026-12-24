@@ -28,6 +28,7 @@ export class CompanionBridge {
     this.ctx = ctx;
     this.presetId = presetId;
     this.timeoutMs = timeoutMs;
+    this.inFlight = new Set();
   }
 
   async _resolve(sessionId) {
@@ -45,9 +46,18 @@ export class CompanionBridge {
     return agent;
   }
 
-  async createConversation() {
-    const created = await this.ctx.sessionController.create({agentPreset: this.presetId});
-    return {sessionId: String(created.sessionId), agentPreset: created.agentPreset ?? this.presetId};
+  async createConversation({route, unique} = {}) {
+    const created = await this.ctx.sessionController.create({
+      agentPreset: this.presetId, ...(unique ? {sessionId: randomUUID()} : {}),
+    });
+    const sessionId = String(created.sessionId);
+    if (route) {
+      const agent = await this._resolve(sessionId);
+      if (!agent.model?.select) throw new CompanionBridgeError('MODEL_UNAVAILABLE', 'native model selection unavailable');
+      await this.ctx.llm.resolveCallConfig({provider: route.provider, model: route.model});
+      agent.model.select({provider: route.provider, model: route.model});
+    }
+    return {sessionId, agentPreset: created.agentPreset ?? this.presetId};
   }
 
   async sendText({sessionId, text, requestId = `vox-${randomUUID()}`, mode = 'queue', signal}) {
@@ -72,11 +82,15 @@ export class CompanionBridge {
   }
 
   async cancel(sessionId) {
+    const agent = this.ctx.agents.get(sessionId);
+    if (!agent) return {accepted:false};
+    const composed=this.ctx.agentPresets?.composedPreset?.(agent.ctx)??agent.session?.header?.agentPreset??null;
+    if(composed!==this.presetId) throw new CompanionBridgeError('WRONG_PRESET','cannot cancel unrelated native agent');
     const result = await this.ctx.sessionController.cancel({sessionId});
     return {accepted: result?.accepted !== false};
   }
 
-  _waitForTurnEnd(agent, {startSeq, timeoutMs, signal}) {
+  _waitForTurnEnd(agent, {startSeq, timeoutMs, signal, onCommitted}) {
     return new Promise((resolve, reject) => {
       let settled = false;
       let off = () => {};
@@ -100,8 +114,11 @@ export class CompanionBridge {
       }
       signal?.addEventListener('abort', onAbort, {once: true});
       off = this.ctx.on('session/event', (session, event) => {
-        if (String(session.id) !== String(agent.id)) return;
-        if (event.type === 'turn/end' && event.seq > startSeq) finish(resolve, event);
+        if (String(session.id) !== String(agent.id) || event.seq <= startSeq) return;
+        if (event.type === 'assistant/message') {
+          try { onCommitted?.(event); } catch (error) { finish(reject, error); }
+        }
+        if (event.type === 'turn/end') finish(resolve, event);
       });
     });
   }
@@ -111,46 +128,81 @@ export class CompanionBridge {
    * Only text blocks from committed assistant messages are returned. Reasoning
    * and tool results are never spoken by this bridge.
    */
-  async ask({sessionId, text, timeoutMs = this.timeoutMs, signal, requestId}) {
-    const agent = await this._resolve(sessionId);
-    if (agent.status !== 'idle') {
-      throw new CompanionBridgeError('BUSY', 'the companion session is already running a turn; cancel it before sending');
-    }
-    const startSeq = agent.session.seq;
+  async ask({sessionId, text, timeoutMs = this.timeoutMs, signal, requestId = randomUUID(), onText, historyContext, waitForIdle = false, cancelOnAbort = false}) {
+    if (this.inFlight.has(sessionId)) throw new CompanionBridgeError('BUSY', 'companion bridge turn already in progress');
+    this.inFlight.add(sessionId);
+    let agent, submitted, ended, offHistory;
     const localAbort = new AbortController();
     const waitSignal = signal ? AbortSignal.any([signal, localAbort.signal]) : localAbort.signal;
-    // Register before submitting: a fast turn may commit its end before prompt
-    // admission resolves. Waiting on the committed boundary avoids both a race
-    // on agent.whenIdle() and speaking text from an earlier turn.
-    const ended = this._waitForTurnEnd(agent, {startSeq, timeoutMs, signal: waitSignal});
-    let submitted;
+    let spoken = '';
+    const isAnswer = (event) => !Array.isArray(event.data?.message?.content)
+      || !event.data.message.content.some(part => part?.type === 'tool-call');
+    // Speculative provider chunks may be abandoned or followed by a tool.
+    // Only committed text-only steps can be emitted for irreversible speech.
+    const emit = (full) => {
+      if (!onText || waitSignal.aborted || !full || full === spoken) return;
+      if (!full.startsWith(spoken)) throw new CompanionBridgeError('STREAM_REPLACED', 'committed speech changed after publication');
+      const suffix = full.slice(spoken.length);
+      spoken = full;
+      if (suffix) onText(suffix, full);
+    };
     try {
-      submitted = await this.sendText({sessionId, text, requestId, signal});
+      if (signal?.aborted) throw new CompanionBridgeError('ABORTED', 'companion turn was aborted');
+      agent = await this._resolve(sessionId);
+      if (agent.status !== 'idle') throw new CompanionBridgeError('BUSY', 'the companion session is already running a turn; cancel it before sending');
+      const startSeq = agent.session.seq;
+      if (historyContext) {
+        if (!agent.ctx?.systemPrompt?.context) throw new CompanionBridgeError('HISTORY_UNAVAILABLE','native scoped history context unavailable');
+        offHistory=agent.ctx.systemPrompt.context({name:'vox-acknowledged-history',order:800,
+          text:historyContext,interpolate:false});
+      }
+      const owns=(event) => agent.session.snapshotEvents().some(row=>row.seq>startSeq &&
+        row.type==='user/message' && (row.data?.message?.source?.rpcId??row.data?.source?.rpcId)===requestId &&
+        (row.data?.turn===undefined||event.data?.turn===undefined||row.data.turn===event.data.turn));
+      ended = this._waitForTurnEnd(agent, {
+        startSeq, timeoutMs, signal: waitSignal,
+        onCommitted(event) { if (owns(event) && isAnswer(event)) emit(assistantText(event)); },
+      });
+      ended.catch(() => {});
+      submitted = await this.sendText({sessionId, text, requestId, signal: waitSignal});
+      const end = await ended;
+      const events = agent.session.snapshotEvents().filter((event) => event.seq > startSeq);
+      const turn = end.data?.turn;
+      let startAt = 0;
+      for (let i = events.length - 1; i >= 0; i--) {
+        if (events[i].type === 'turn/start' && events[i].data?.turn === turn) {
+          startAt = events[i].seq;
+          break;
+        }
+      }
+      const segment = events.filter((event) => event.seq >= startAt && event.seq <= end.seq);
+      const ids = segment.filter(event => event.type === 'user/message')
+        .map(event => event.data?.message?.source?.rpcId ?? event.data?.source?.rpcId).filter(Boolean);
+      if (ids.length && !ids.includes(requestId)) throw new CompanionBridgeError('WRONG_TURN', 'native turn did not belong to this request');
+      const texts = segment.filter(event => event.type === 'assistant/message' && isAnswer(event))
+        .map(assistantText).filter(Boolean);
+      const textResult = texts.at(-1) ?? '';
+      if (end.data?.reason?.kind === 'completed') emit(textResult);
+      if (waitForIdle) await agent.whenIdle?.();
+      return {text: textResult, turn, endReason: end.data?.reason ?? null,
+        throughSeq: end.seq, requestId: submitted.requestId};
     } catch (error) {
       localAbort.abort();
-      await ended.catch(() => {});
-      throw error;
-    }
-    const end = await ended;
-    const events = agent.session.snapshotEvents().filter((event) => event.seq > startSeq);
-    const turn = end.data?.turn;
-    let startAt = 0;
-    for (let i = events.length - 1; i >= 0; i--) {
-      if (events[i].type === 'turn/start' && events[i].data?.turn === turn) {
-        startAt = events[i].seq;
-        break;
+      await ended?.catch(() => {});
+      if (cancelOnAbort && submitted && agent?.status === 'running') {
+        await this.cancel(sessionId).catch(() => {});
+        // Cancellation must not leave audio teardown indefinitely blocked by
+        // a broken adapter. Native Agent still owns its own cleanup.
+        let timer;
+        try {
+          await Promise.race([Promise.resolve(agent.whenIdle?.()),new Promise(resolve=>{timer=setTimeout(resolve,2000)})]);
+        } finally { clearTimeout(timer); }
       }
+      throw error;
+    } finally {
+      offHistory?.();
+      this.inFlight.delete(sessionId);
     }
-    const segment = events.filter((event) => event.seq >= startAt && event.seq <= end.seq);
-    const texts = segment.filter((event) => event.type === 'assistant/message')
-      .map(assistantText).filter(Boolean);
-    return {
-      text: texts.at(-1) ?? '',
-      turn,
-      endReason: end.data?.reason ?? null,
-      throughSeq: end.seq,
-      requestId: submitted.requestId,
-    };
   }
 }
 

@@ -1,0 +1,10 @@
+# Local assembled runtime inputs: never add to the source worktree index.
+voice/asr/
+voice/kws-wenetspeech/
+voice/studio/
+voice/native/
+macos/voice/asr/
+macos/voice/kws-wenetspeech/
+macos/voice/studio/
+macos/voice/native/
+client.local.js

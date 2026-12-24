@@ -17,3 +17,7 @@
 语音和桌宠界面**不再用 DSH `speechToText`/`textToSpeech`、Windows `SpeechRecognitionEngine`、SAPI 或新写的 WinForms 画面代替**。此前那些临时实现已经撤销。旧桌宠 `renderer-src` 已重新挂入官方 slot；旧 ASR/TTS worker、通话协议、播放回执与会话桥仍未接回，所以现在只能看到旧 UI，不能用它说话或完成原生会话。正式资源图/提示音也仍按旧仓库的离线装配提供。
 
 `tests/support/dsh-mock-llm` 只是本地集成测试用的确定性模型适配器，不属于产品包。DSH 的具体创建与恢复行为在不同 profile 中可能不同；已核对的版本是 `0.3.0-rc.5`。
+
+## 2026-12-24 migration checkpoint
+
+See [full parity matrix](../../docs/vox-companion-parity.md) for tested behavior, installation details, and unverified platform/UI/device items. Previous "unconnected voice" sections describe the earlier baseline, not the present worktree.

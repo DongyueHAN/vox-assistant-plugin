@@ -79,7 +79,7 @@ function fakeAgent({id = 'session-companion', preset = 'vox-companion', reply = 
 }
 
 function setup(options = {}) {
-  const {agent} = fakeAgent(options);
+  const {agent, push} = fakeAgent(options);
   const calls = {create: [], resolve: [], prompt: [], cancel: []};
   const listeners = new Map();
   const ctx = {
@@ -126,7 +126,7 @@ function setup(options = {}) {
       });
     }
   };
-  return {ctx, agent, calls, bridge: new CompanionBridge(ctx, {presetId: 'vox-companion', timeoutMs: 1000})};
+  return {ctx, agent, push, calls, bridge: new CompanionBridge(ctx, {presetId: 'vox-companion', timeoutMs: 1000})};
 }
 
 test('creating a companion conversation always asks the DSH Session controller for the dedicated preset', async () => {
@@ -188,4 +188,61 @@ test('a hung native turn times out instead of letting the caller speak an old an
     () => bridge.ask({sessionId: 'session-companion', text: '你好', timeoutMs: 25}),
     (error) => error instanceof CompanionBridgeError && error.code === 'TIMEOUT',
   );
+});
+
+test('native committed text is emitted before turn/end exactly once; tool prefaces and failed attempts are silent', async () => {
+  const f=setup();
+  const emitted=[];
+  let ended=false;
+  const publish=(type,data)=>{
+    f.push(type,data);
+    f.ctx.emit('session/event',f.agent.session,{type,data,seq:f.agent.session.seq});
+  };
+  f.agent._run=async(text,requestId)=>{
+    f.agent.status='running';
+    publish('turn/start',{turn:1});
+    publish('user/message',{turn:1,source:{kind:'user',rpcId:requestId},content:[{type:'text',text}]});
+    publish('assistant/attempt',{turn:1,step:1,message:{content:[{type:'text',text:'ABANDONED'}]}});
+    publish('assistant/message',{turn:1,step:1,message:{content:[{type:'text',text:'TOOL PREFACE'},{type:'tool-call'}]}});
+    publish('assistant/message',{turn:1,step:2,message:{content:[{type:'reasoning',text:'HIDDEN'},{type:'text',text:'Final answer'}]}});
+    assert.deepEqual(emitted,[['Final answer','Final answer']]);
+    assert.equal(ended,false);
+    ended=true;f.agent._setIdle();publish('turn/end',{turn:1,reason:{kind:'completed'}});
+  };
+  const result=await f.bridge.ask({sessionId:f.agent.id,text:'test',onText:(suffix,full)=>emitted.push([suffix,full])});
+  assert.equal(result.text,'Final answer');
+  assert.equal(emitted.length,1);
+});
+
+test('native model selection stays scoped to the new Agent without modifying the profile default', async()=>{
+  const f=setup();
+  const routes=[];
+  f.ctx.llm={async resolveCallConfig(route){routes.push(['validate',route])}};
+  f.agent.model={select(route){routes.push(['select',route])}};
+  const route={provider:'fixture',model:'exact'};
+  await f.bridge.createConversation({route,unique:true});
+  assert.ok(f.calls.create[0].sessionId);
+  assert.deepEqual(routes,[['validate',route],['select',route]]);
+  assert.equal(f.calls.prompt.length,0);
+});
+
+test('cancel cannot target an unrelated work Agent', async()=>{
+  const f=setup({preset:'work'});
+  await assert.rejects(()=>f.bridge.cancel(f.agent.id), e=>e.code==='WRONG_PRESET');
+  assert.equal(f.calls.cancel.length,0);
+});
+
+test('native abort cancels the owned voice request once and never emits late output', async()=>{
+  const f=setup({hang:true});
+  const abort=new AbortController();
+  let emitted=0;
+  const orig=f.ctx.sessionController.cancel;
+  f.ctx.sessionController.cancel=async req=>{const result=await orig(req);f.agent._setIdle();return result};
+  const waiting=f.bridge.ask({sessionId:f.agent.id,text:'test',signal:abort.signal,cancelOnAbort:true,onText:()=>emitted++});
+  await new Promise(resolve=>setImmediate(resolve));
+  abort.abort();
+  await assert.rejects(()=>waiting,e=>e.code==='ABORTED');
+  assert.equal(f.calls.cancel.length,1);
+  f.ctx.emit('session/event',f.agent.session,{type:'assistant/message',seq:100,data:{message:{content:[{type:'text',text:'LATE'}]}}});
+  assert.equal(emitted,0);
 });
