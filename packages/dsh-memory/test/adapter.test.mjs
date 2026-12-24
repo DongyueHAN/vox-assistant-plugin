@@ -12,7 +12,7 @@ function harness(config = {}, tables = memoryTables()) {
   const boundaries = new Map();
   const commands = [];
   const teardowns = [];
-  let commandHandler;
+  let commandHandler,rpcHandler;
   let loaded;
 
   const domain = {
@@ -31,6 +31,8 @@ function harness(config = {}, tables = memoryTables()) {
   const root = {
     logger: {warn() {}},
     storageDomain: {open: async () => domain},
+    connection:{rpc:{handle(_channel,handler){rpcHandler=handler;return()=>{};}}},
+    inject(_names,callback){return callback(root)},
     agents: {
       list: () => [...agents.values()],
       get: (id) => agents.get(id),
@@ -57,7 +59,7 @@ function harness(config = {}, tables = memoryTables()) {
     const registrations = {prompts: [], tools: []};
     const session = {
       id,
-      header: {agentPreset: preset},
+      header: {id,agentPreset: preset},
       events: [],
       snapshotEvents() {
         return this.events;
@@ -103,7 +105,7 @@ function harness(config = {}, tables = memoryTables()) {
   }
 
   async function endTurn(agent, turn = 1, reason = {kind: 'completed'}) {
-    const seq = agent.session.events.length + 1;
+    const seq=(agent.session.events.at(-1)?.seq??-1)+1;
     const event = {type: 'turn/end', seq, data: {turn, reason}};
     agent.session.events.push(event);
     boundaries.get(String(agent.id)).openTurnStartSeq = null;
@@ -121,6 +123,8 @@ function harness(config = {}, tables = memoryTables()) {
     return commandHandler.handler({agent, rawInput, signal: new AbortController().signal});
   }
 
+  function rpc(endpoint,payload,peer={principal:{kind:'owner'}}){return rpcHandler(endpoint,payload,new AbortController().signal,peer);}
+
   function start() {
     loaded = apply(root, {...config});
     return loaded;
@@ -131,7 +135,7 @@ function harness(config = {}, tables = memoryTables()) {
     await loaded;
   }
 
-  return {emit,select,close,tables, commands, addAgent, created, startTurn, endTurn, command, start, dispose, root};
+  return {emit,select,close,tables, commands, addAgent, created, startTurn, endTurn, command, rpc, start, dispose, root};
 }
 
 function promptOf(registrations) {
@@ -296,4 +300,62 @@ test('recovery checks effective preset and own successful turn; never scans unqu
  await h.start();for(let i=0;i<8;i++)await flush();
  for(const data of logs.values())assert.equal(tables.writes.get(data.id).state,data.expected);
  assert.equal(tables.records.size,1);await h.dispose();
+});
+
+test('standard receiver overlay is explicit, epoch-guarded, native mode preserved, OFF does not promote an in-flight directive',async()=>{
+ const h=harness();await h.start();
+ const a=h.addAgent('overlay-standard','standard');await h.created(a.agent);
+ const action=payload=>h.rpc('action',{type:'set-receiver',sessionId:a.agent.id,...payload});
+ assert.equal(a.registrations.tools.length,0);
+ h.startTurn(a.agent,'记住：普通未启用不学习');await h.endTurn(a.agent);
+ assert.equal(h.tables.writes.size,0);
+ assert.equal((await h.rpc('action',{type:'set-receiver',sessionId:a.agent.id,enabled:true},{principal:{kind:'guest'}})).error.code,'FORBIDDEN');
+ assert.ok((await action({enabled:true,scope:'personal'})).ok);
+ assert.equal(a.agent.session.header.agentPreset,'standard');
+ assert.ok(tool(a.registrations,'vox_memory_search'));assert.equal(h.tables.receivers.get(a.agent.id).enabled,true);
+ const firstEpoch=h.tables.receivers.get(a.agent.id).epoch;
+ h.startTurn(a.agent,'记住：显式接收学习合成甲',2);await h.endTurn(a.agent,2);
+ assert.equal(h.tables.records.size,1);
+ h.startTurn(a.agent,'记住：中途关闭不应晋升',3);await flush();
+ assert.ok([...h.tables.writes.entries()].some(([,w])=>w.text==='中途关闭不应晋升'&&w.state==='queued'));
+ const stale=tool(a.registrations,'vox_memory_search'),oldPrompt=a.registrations.prompts[0];
+ assert.ok((await action({enabled:false})).ok);
+ assert.equal(a.registrations.tools.length,0);assert.equal(oldPrompt.text(),'');
+ await assert.rejects(async()=>stale.execute({query:'合成甲'},{signal:new AbortController().signal}));
+ assert.equal((await action({enabled:true})).error.code,'SESSION_BUSY');
+ await h.endTurn(a.agent,3);assert.equal(h.tables.records.size,1);
+ assert.ok([...h.tables.writes.entries()].some(([,w])=>w.text==='中途关闭不应晋升'&&w.state==='discarded'));
+ let nativeSteps=0;
+ await h.emit('agent/pre-step',{agent:a.agent,messages:[{source:{kind:'user'}}],turn:4,step:1},()=>nativeSteps++);
+ await h.emit('agent/pre-step',{agent:a.agent,messages:[{source:{kind:'user',principal:{kind:'guest'}}}],turn:4,step:1},()=>nativeSteps++);
+ assert.equal(nativeSteps,1,'OFF owner uses native loop, prior private context not sent to guest');
+ h.startTurn(a.agent,'记住：关闭后普通内容',4);await h.endTurn(a.agent,4);assert.equal(h.tables.records.size,1);
+ assert.ok((await action({enabled:true})).ok);assert.notEqual(h.tables.receivers.get(a.agent.id).epoch,firstEpoch);
+ h.startTurn(a.agent,'记住：重新启用后的合成乙',5);assert.match(promptOf(a.registrations),/显式接收学习合成甲/);
+ await h.endTurn(a.agent,5);assert.equal(h.tables.records.size,2);
+ const events=[...a.agent.session.events];await h.dispose();
+ const reopened=harness({},h.tables),again=reopened.addAgent(a.agent.id,'standard');again.agent.session.events=events;
+ await reopened.start();assert.ok(tool(again.registrations,'vox_memory_search'));
+ assert.equal(again.agent.session.header.agentPreset,'standard');
+ reopened.startTurn(again.agent,'记住：重启后标准收集',6);await reopened.endTurn(again.agent,6);
+ assert.equal(h.tables.records.size,3);await reopened.dispose();
+});
+
+test('ordinary source-only grant never creates receiver binding/tools; native Xiaozi receiver OFF retains source default binding',async()=>{
+ const h=harness();
+ const get=h.root.get;
+ const ws={list:()=>[],archivedSessionIds:[]};
+ h.root.get=n=>n==='workspaceRegistry'?ws:get(n);
+ const x=h.addAgent('x-native-off','vox-companion'),o=h.addAgent('ordinary-source','standard');
+ await h.start();
+ // Simulate legacy/source permission rows separately from receiver settings.
+ await h.tables.grants.put('fixture',{scope:'personal',sourceId:o.agent.id,workspace:null,cwd:null,grantedAt:1});
+ assert.equal(o.registrations.tools.length,0);assert.equal(h.tables.bindings.get(o.agent.id),undefined);
+ h.startTurn(o.agent,'记住：source-only 不学习');await h.endTurn(o.agent);assert.equal(h.tables.records.size,0);
+ assert.ok(h.tables.bindings.get(x.agent.id));
+ assert.ok((await h.rpc('action',{type:'set-receiver',sessionId:x.agent.id,enabled:false})).ok);
+ assert.equal(x.registrations.tools.length,0);assert.equal(h.tables.bindings.get(x.agent.id).scope,'personal');
+ assert.equal(h.tables.receivers.get(x.agent.id).enabled,false);
+ h.startTurn(x.agent,'记住：原生关闭不学习');await h.endTurn(x.agent);
+ assert.equal(h.tables.records.size,0);assert.ok(h.tables.bindings.get(x.agent.id));await h.dispose();
 });

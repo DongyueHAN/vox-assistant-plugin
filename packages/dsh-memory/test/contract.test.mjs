@@ -89,9 +89,10 @@ test('history: no scanning or copies, explicit per-source grant, verbatim visibl
  const f=historyFixture();assert.deepEqual((await f.search()).results,[]);assert.deepEqual(f.reads,[]);
  await f.access.allow(scope,'regular');assert.deepEqual(f.reads,[]);
  assert.deepEqual((await f.search()).results,[{sessionId:'regular',time:1,seq:1,role:'user',excerpt:'历史话题：纸质地图'}]);
- f.ask.data.content[0].text='今天吃什么？';await assert.rejects(f.search);assert.equal(f.reads.length,1);
+ f.ask.data.content[0].text='今天适合买什么？';assert.equal((await f.search()).results.length,1);assert.equal(f.reads.length,2);
+ f.ask.data.content[0].text='不要查历史，直接回答';await assert.rejects(f.search);assert.equal(f.reads.length,2);
  f.ask.data.content[0].text='回顾历史';f.ask.data.source.principal={kind:'guest'};await assert.rejects(f.search);
- delete f.ask.data.source.principal;f.groups[0].sessionIds=['regular'];f.groups.push({id:'B',sessionIds:['xiaozi']});assert.deepEqual((await f.search()).results,[]);assert.equal(f.reads.length,1);
+ delete f.ask.data.source.principal;f.groups[0].sessionIds=['regular'];f.groups.push({id:'B',sessionIds:['xiaozi']});assert.deepEqual((await f.search()).results,[]);assert.equal(f.reads.length,2);
  f.groups.pop();f.groups[0].sessionIds.push('xiaozi');await f.access.revoke(scope,'regular');assert.deepEqual((await f.search()).results,[]);
 });
 test('history revoke during read and private/inherited source fail closed',async()=>{

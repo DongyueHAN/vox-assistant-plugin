@@ -1,8 +1,37 @@
-# 小紫记忆 v3｜本地交付与验收
+# 小紫记忆 v4｜本地交付与验收
 
 基线：Windows，feature/plugin 初版起点 `067e833`，有效 preset 修复起点 `6d74653`；DeepSeek Harness 安装版 0.3.0-rc.5。下列复验均使用合成记录，未调用云端模型、打开麦克风、修改日用 DSH profile 或打包发布。
 
-## 做到了什么
+## v4 双开关任务验收（eb6d3aa 后，本地实现）
+
+本轮目标是拆分会话来源与接收/学习两项独立能力，不只是更换 preset 或给普通会话泄漏小紫的记忆。使用安装版 RC.5 及隔离临时 DSH_HOME，本地开发包未提交发布。真实云账户和日用 Electron 均未操作。
+
+| 任务 | 验收事实 |
+| --- | --- |
+| T1 持久历史权限、自然提问 | 旧 v3 手动授权原 scope 迁移，取消逐轮关键词门槛，支持字面词＋可选确切 sessionId，显式不查历史拒绝；真实注册工具前后 owner/接收/来源/原归属复核，撤销与删除/角色变化不返回。 |
+| T2 来源开关 | 普通默认关闭，原生小紫默认同绑定 scope 开，独立精确授权/撤销，旧设置手输与新开关同真相；撤销栅栏和持久 tombstone，重启/空白换 scope 不隐式复活。普通与小紫归档源均可在原权验证后冷读。 |
+| T3 接收开关 | 原生 standard 和自定义普通 preset 显式启用，preset/composition/原生 Agent loop 不替换；source-only 标准无工具、无注入、无学习。真实打开、关闭、重开、原生取消以及暂停 provider 中途关闭不晋升迟到写入；禁跨作用域，未绑定／未启用仍隔离。 |
+| T4 虚拟分区 | 仅现存且元数据兼容来源、按原生活动排序、名称持久、归档标记，原会话和登记分组未动。RC.5 无「未分组」下方追加公共插槽，采用公开 sidebar.panellist + native main 面板，固定入口小紫监听、面板可改名；归档需宿主手动取消归档才直接打开。 |
+| T5 设置抽屉 | 历史授权与生效记忆独立折叠，手动授权、筛选、已保存但失效的撤销、整理关闭、纠正均保留。 |
+| T6 回归 | **175/175 全套 Node 测试通过**（其中记忆 132，Companion/语音契约 43）；安装版 RC.5 真实隔离十二阶段通过；实际 Messages 回环协议 13 次确认→13 次 POST；真实隔离 Web 双开关及原有纠正 E2E 通过；官方隔离安装/卸载/重装与原流式语音模拟 worker 回归通过。 |
+
+### 原生进程与实际 Web 证据
+
+`dsh-memory-smoke.mjs` 现含 12 阶段，包括 genuine v1 和旧严格五字段 v3 grants seed、v4 迁移、原有学习/切 preset/冷恢复/排队证据/目录/归档清空，以及 `controls` 和 `controls-restart`。新阶段使用真实 RC.5 owner RPC、独立 synthetic guest、原生 standard 与 custom preset、原生工作区和本地可控模型：
+- 合成普通会话未授权与 source-only 不读取、不学习；显式开启来源后自然 owner 提问无需触发词，检索 Tool 的 sessionId 参数精确限制来源、旧授权同 scope 保留、其他 scope 仍隔离，显式不要检索拒绝。
+- 普通接收明确启用、关闭、重启后保持选择，native header/preset/composition 未改；已结束有效 owner turn 学习，关中途及取消的合成写入不晋升，旧工具闭包失效；小紫默认来源独立于接收 OFF。新增控制阶段额外自动模型调用为 0。
+- 有效且合法授权的归档普通源、同 scope 归档原生小紫源实际 observation 为冷状态后仍可读；工作区漂移拒绝，初始 workspace 归属与原生源事件日志不改；缺失 ID 拒绝。RC.5 没有公开原生 delete API，未实际删除会话文件；删除/断开及撤销的安全失效由合成测试覆盖。
+- 监听虚拟列表按真实元数据活动时间排序、改名持久，重启仍保留独立开关和列表名称。原生 scope 不被重新分组。
+- 真实 `rc5-settings-ui-proof.mjs` 通过官方本地 link 安装开发包到隔离 Web profile，临时 headless Edge 在**原生 existing header utilities**实际点击两个开关；设置撤销同一来源后 header 源 OFF 而接收保持 ON。原生 New Session 产生 ID 后 **hero options** 实际显示默认 OFF 两开关，开启来源没有启用接收；纯无会话 ID 草稿无可设置实体，不伪造。真实原生侧栏入口打开虚拟监听面板、改名、折叠/展开和打开原会话，原工作区行仍选中；真实设置两个抽屉折叠；此前 1180/520px 两条记忆纠正实际点击与修订 v2/v3 仍通过。
+
+官方安装/卸载/重装隔离测试保留其他 bundle、profile patch、原生历史与记忆数据；原 Windows 流式合成 worker proof 得到两段 TTS 调度，首段早于模型完成、确认播放 journal 仅一组，没有打开设备或使用原素材。
+
+实际历史验证在 Native Agent 的自然 owner turn 后执行真实注册工具（包含模型可见 sessionId schema），证明无需硬编码回顾词且权限正确，**不声称已验证真实 DeepSeek 云模型一定会自主选择该工具**。日用 Electron、真实模型/账户需用户批准正式 GitHub 版本更新后的专用合成测试复验。未接触日用历史、个人记忆或凭据。
+
+## 早期写入契约交付（v3 及之前）
+
+以下保留此前基线与故障回归证据；与当前双开关策略不同的旧默认行为以 v4 契约及以上新验收为准。
+
 
 | 任务 | 可验收结果 | 实现 / 证据 |
 | --- | --- | --- |
@@ -11,7 +40,7 @@
 | T3 授权历史回顾 | 不扫描会话正文；owner 可显式读取原生列表元数据、按标题/ID 筛选；指定普通会话授权前 0 → 授权后 1 段带来源的中文引文 → 撤权后 0；源 Session 全部事件 JSON 前后一致 | `src/dsh/recall.js`；使用真实 sessionQuery/工作区登记/普通 Session；历史工具在真实原生 Agent 的注册表取出，其调用参数由测试传入，**没有假装实测模型会自行选择该工具** |
 | T4 用户可见管理 | owner 可在设置页新增、修改、撤回、删除、看修订/证据、控制授权/作用域；校验期望版本 | `client.js`、`src/dsh/admin.js`；真实 Connection HTTP RPC、组件交互及隔离原生 Web 纠正布局/指针测试。v1 提案仍可确认/拒绝，模型不再注册提案/写入工具 |
 | T5 严格一次手动整理 | 仅在二次确认后对指定 provider/model 装配并 dispatch 一次；不进入 Agent 工具循环；模糊矛盾保持原文 | `src/dsh/maintenance.js`、`src/core/organize.js`；校验失败、未知 ID、越域、重复动作、陈旧修订、取消迟到和 provider 出错测试；模拟落盘中断后读视图仍完整、重开恢复 |
-| T6 隔离验收与回归 | 当前全量 **136/136 通过**，其中记忆包 **93/93**；多进程实际 RC.5 模式切换、恢复、重启与队列证明通过；此前原语音流式协议亦通过 | `tests/integration/dsh-memory-smoke.mjs`、`rc5-memory-fixture.mjs`；原语音 stub worker 接收两段，第一段早于生成完成，播放回执只记录一次 |
+| T6 隔离验收与回归 | 当时全量 **136/136 通过**，其中记忆包 **93/93**；多进程实际 RC.5 模式切换、恢复、重启与队列证明通过；此前原语音流式协议亦通过 | `tests/integration/dsh-memory-smoke.mjs`、`rc5-memory-fixture.mjs`；原语音 stub worker 接收两段，第一段早于生成完成，播放回执只记录一次 |
 
 ## 一次真实宿主实验的计数
 
@@ -42,7 +71,7 @@
 核对安装 RC.5 源码：DeepSeek Account 与 API Key 共用 Messages adapter；公开 prepareCall 的 configure 回调得到捕获的模型能力，适配器可显式设 thinking off；GenerateOptions/serialize 没有 response_format/json_schema 参数。协议将 end_turn/stop_sequence 转为 stop，max_tokens 为 max-tokens，thinking 与正文分别传递，usage 在终止之前。故采用单次准备时能力选择、完整流校验、严格的单一 JSON（允许单个完整围栏）。不假定真实账户哪一次失败，未重新调用它。
 
 `tests/integration/rc5-organization-proof.mjs` 在独立临时 DSH_HOME，用安装版实际 DeepSeek Messages adapter、loopback SSE peer、合成记忆和合成凭据，以真实 owner Connection RPC 验证：
-- 先创建 v2 started-only 账本，再挂载 v3，旧结果呈未知且不重试。
+- 先创建真实旧 v2 started-only 账本，再挂载现域（v4 兼容 v2/v3），旧结果呈未知且不重试。
 - 当前扩展验收十三次人工确认分别得到十三次实际本地 HTTP POST：混合冲突成功整理（两组独立重复编号 + 模型语义去重，更新 6 条、保留 5 条活动记忆和 2 组未决）、尝试把不同编号合并时零更新且仍未决、非法 JSON、嵌套字段错误、未知别名、过时修订、重复写入、无效证据、未知操作、max_tokens 截断、adapter idle timeout、HTTP 429、客户端 RPC 取消。只发送快照别名 r1 等与精确版本；账本和来源均保留真实 ID。空白的 thinking 内容与正文分离，不写入记忆或账本；八千级输出预算，实际路由 thinking=disabled。
 - 并发、重复 requestId 均未再 POST；失败/取消不改记录；提供商错误码是固定安全码（429 → RATE_LIMITED），无原始 provider 文本写入运行记录。
 - 再启动真实宿主，成功和各细分失败状态仍可查询、旧账本仍未知、五条活跃合成记忆保持，重复请求无新 dispatch。
@@ -97,5 +126,5 @@ Node 需支持 ESM、AbortSignal.any/timeout 与 Array.findLast；本次 Node 24
 - **未承诺理解所有自然语言。** 保守规则可能漏掉婉转偏好，也可能错判；设置页能逐条修改。整理对数据操作严格，对两个文本含义是否真的相同不能作数学保证；保留版本和证据以便人工复查。
 - **旧内容不回收。** 删除/撤销阻止未来使用；原生对话、已发送给模型的旧上下文、其他来源中独立出现的相同文字仍在。已有聊天记录的会话不能跨范围重绑；请新开空白会话。插件不提供 DSH 全局 ACL，不会把逐会话授权扩成扫描任何可读文件。
 - **回顾的代价。** 授权数、结果数和引文长度有限，但 RC.5 的 readSurface 是按会话读取；极长单个来源仍有整份表面读取成本。没有后台摄入或额外大模型搜索；超过整理输入额度不拆批。
-- **以 owner 设置页为管理入口。** RC.5 通用 slash-command handler 不总获知调用者身份；无法验证 owner 的 `/vox-memory` 安全拒绝，授权/作用域/编辑仍可从已认证设置页执行。没有通过普通会话借用个人记忆的快捷开关。
+- **以 owner 设置页为管理入口。** RC.5 通用 slash-command handler 不总获知调用者身份；无法验证 owner 的 `/vox-memory` 安全拒绝，授权/作用域/编辑仍可从已认证设置页执行。普通会话 v4 新增 owner 显式接收开关，但默认关闭且必须匹配绑定、原生角色与 owner turn；source-only 入口不能借用个人记忆。
 - **单实例约束。** 写入和整理假设一个宿主进程拥有该 profile 存储，WAL 不是多进程锁。在不可合作的 provider 上取消后，插件丢弃迟到响应且不写入；供应商是否已计费或停止运算无法替它保证。

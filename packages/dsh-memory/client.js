@@ -113,7 +113,7 @@ window.__ModuleLoader__.load({
       return phaseOrder.indexOf(next.phase)>=phaseOrder.indexOf(previous.phase)?next:previous;
     }
 
-    function MemorySettings({callHost}) {
+    function MemorySettings({callHost,subscribe,stamp}) {
       const [state, setState] = useState(null);
       const [loading, setLoading] = useState(true);
       const [reload, setReload] = useState(0);
@@ -140,6 +140,8 @@ window.__ModuleLoader__.load({
       const [addKind, setAddKind] = useState('preference');
       const [instructionText, setInstructionText] = useState('');
       const [wipeText, setWipeText] = useState('');
+      const [historyOpen,setHistoryOpen]=useState(true),[recordsOpen,setRecordsOpen]=useState(true);
+      useEffect(()=>subscribe?.(()=>setReload(v=>v+1)),[subscribe]);
 
       useEffect(() => {
         const controller = new AbortController();
@@ -159,7 +161,7 @@ window.__ModuleLoader__.load({
           if (live) setLoading(false);
         });
         return () => { live = false; controller.abort(); };
-      }, [callHost, reload]);
+      }, [callHost, reload, stamp]);
 
       const watchedId=organizationRequest?.scope===scope?organizationRequest.requestId:null;
       // Read the real durable phase. Reattach to a genuinely active host run
@@ -342,11 +344,11 @@ window.__ModuleLoader__.load({
       function picker(purpose){
         const catalog=catalogFor(purpose),result=catalog?.value,isHistory=purpose==='history';
         return h('details',{className:'vox-memory-notice'},
-          h('summary',null,isHistory?'从宿主普通会话列表选择':'从已登记的小紫会话列表选择'),
+          h('summary',null,isHistory?'从宿主会话列表选择':'从已登记的小紫会话列表选择'),
           h('p',{className:'vox-memory-help'},'仅读取原生会话列表元数据（标题、ID、模式、归档和工作区），不检索聊天正文；选择不会自动授权或绑定。'),
           h('div',{className:'vox-memory-row'},
-            h('input',{className:'vox-memory-input','aria-label':isHistory?'筛选普通 DSH 会话':'筛选小紫会话',placeholder:'按标题、完整 ID、工作区筛选',maxLength:160,value:catalogQueries[purpose]??'',disabled,onChange:e=>setCatalogQueries(q=>({...q,[purpose]:e.target.value}))}),
-            h('button',{type:'button',className:'vox-memory-btn',disabled:disabled||catalog?.loading===true,onClick:()=>loadCatalog(purpose)},catalog?.loading?'读取会话列表中…':isHistory?'查找普通 DSH 会话':'查找小紫会话')),
+            h('input',{className:'vox-memory-input','aria-label':isHistory?'筛选 DSH 会话':'筛选小紫会话',placeholder:'按标题、完整 ID、工作区筛选',maxLength:160,value:catalogQueries[purpose]??'',disabled,onChange:e=>setCatalogQueries(q=>({...q,[purpose]:e.target.value}))}),
+            h('button',{type:'button',className:'vox-memory-btn',disabled:disabled||catalog?.loading===true,onClick:()=>loadCatalog(purpose)},catalog?.loading?'读取会话列表中…':isHistory?'查找 DSH 会话':'查找小紫会话')),
           catalog?.error?h('p',{className:'vox-memory-alert',role:'alert'},catalog.error):null,
           result?h('p',{className:'vox-memory-help'},'找到 '+result.total+' 项，显示 '+result.items.length+' 项。'+(result.total>result.items.length?'请用完整 ID 或标题进一步筛选。':'')):null,
           result?.items?.map(row=>h('div',{key:row.id,className:'vox-memory-item'},
@@ -365,17 +367,19 @@ window.__ModuleLoader__.load({
       function grantView(g){
         const info=(state.grantAvailability??[]).find(v=>v.scope===scope&&v.sourceId===g.sourceId),meta=metaFor('history',g.sourceId);
         return h('div',{className:'vox-memory-item',key:g.sourceId},
-          h('div',{className:'vox-memory-row'},h('strong',null,meta?.title??'普通历史来源'),
-            h('span',{className:'vox-memory-badge'},'手动授权'),
+          h('div',{className:'vox-memory-row'},h('strong',null,meta?.title??info?.title??g.title??'历史来源'),
+            h('span',{className:'vox-memory-badge'},g.defaulted||g.mode==='default'||info?.defaulted?'默认同域监听':'已保存监听授权'),
+            (info?.effective===false||info?.enabled===false)?h('span',{className:'vox-memory-badge'},'暂不可检索'):null,
             info?.archived===true?h('span',{className:'vox-memory-badge'},'已归档'):null),
           sessionIdView(g.sourceId,'history'),
-          h('p',{className:'vox-memory-help'},'授权时所属 '+workspaceText(g.workspace,info?.workspaceTitle)+' · 授权于 '+dateOf(g.grantedAt)),
+          h('p',{className:'vox-memory-help'},'来源工作区 '+workspaceText(g.workspace,info?.workspaceTitle)+' · 授权范围：'+labelFor(g.scope)+(g.grantedAt!=null?' · 授权于 '+dateOf(g.grantedAt):'')),
+          info?.reason?h('p',{className:'vox-memory-help'},info.reason):null,
           info?.workspaceMatches===false?h('p',{className:'vox-memory-help'},'与原授权工作区不一致；读取时会拒绝，授权记录仍可撤销。'):null,
           h('button',{type:'button',className:'vox-memory-btn',disabled,onClick:()=>act({type:'revoke-history',scope,sourceId:g.sourceId},null,'history')},'撤销授权'));
       }
       function bindingView(b){
         const m=(state.bindingAvailability??[]).find(v=>v.sessionId===b.sessionId),meta=metaFor('binding',b.sessionId);
-        const status=m?.archived===true?'已归档，保留绑定':m?.scopeMatches===false?'工作区不一致，不能读取该作用域':m?.mode==='live-xiaozi'?'已打开的有效小紫':m?.mode==='live-other'?'当前为普通 / 其他模式，不授予记忆访问':'未打开、已关闭或不可用，保留绑定';
+        const status=m?.archived===true?'已归档，保留绑定':m?.scopeMatches===false?'工作区不一致，不能读取该作用域':m?.enabled===false?'本会话未启用小紫，保留绑定':m?.enabled===true?'已启用小紫记忆 / 学习，原生模式不变':m?.mode==='live-xiaozi'?'原生小紫模式；实际记忆权限以会话开关为准':m?.mode==='live-other'?'原生普通 / 其他模式；实际记忆权限以会话开关为准':'未打开、已关闭或不可用，保留绑定';
         return h('div',{className:'vox-memory-item',key:b.sessionId},
           h('div',{className:'vox-memory-row'},h('strong',null,meta?.title??'小紫会话绑定'),
             h('span',{className:'vox-memory-badge'},bindingName(b.source))),
@@ -483,7 +487,7 @@ window.__ModuleLoader__.load({
       };
 
       return h('div', {className: 'vox-memory-page'},
-        h('style', null, CSS),
+        h('style', null, CSS+CONTROL_CSS),
         h('header', {className: 'vox-memory-head'},
           h('span', {className: 'vox-memory-kicker'}, 'VOX MEMORY'),
           h('h1', null, '小紫记忆'),
@@ -505,7 +509,7 @@ window.__ModuleLoader__.load({
             h('span', null, `${records.length} 条生效记忆`),
             h('span', null, `${pending.length} 条待确认提案`),
             h('span', null, `${bindings.length} 个小紫会话绑定`),
-            h('span',null,`${grants.length} 个普通历史授权`)),
+            h('span',null,`${grants.length} 个已保存历史授权`)),
           h('details', {style: {marginTop: '12px'}},
             h('summary', {className: 'vox-memory-help'}, '下一次会带入上下文的原文'),
             preview
@@ -518,17 +522,19 @@ window.__ModuleLoader__.load({
             h('button',{type:'button',className:'vox-memory-btn',disabled,onClick:()=>setReview(false)},'取消')):
             h('button',{type:'button',className:'vox-memory-btn',disabled:disabled||!orgState||!state.model||!records.some(r=>r.kind!=='instruction'),onClick:()=>setReview(true)},orgRunning?'整理进行中…':'去重 / 去矛盾'),
           ...organizationFeedback),
-        h('section',{className:'vox-memory-card'},
-          h('h2',null,'普通 DSH 历史访问授权'),
-          h('p',null,'当前作用域：'+labelFor(scope)+'。这不是长期记忆，也不是小紫会话绑定。你明确回顾时才读取逐个授权的普通 DSH 历史；不会自动学习。'),
-          h('p',{className:'vox-memory-help'},'只能授权独立普通会话，小紫、子会话、私有或跨当前工作区的来源会被拒绝。归档普通来源仍须有授权及原工作区校验；删除会话不会替你撤销授权。个人作用域可逐个授权不同工作区的来源；有工作区的小紫仍只能回顾同一原工作区匹配的来源。'),
+        h('details',{id:'vox-memory-history-drawer',className:'vox-memory-card',open:historyOpen,onToggle:e=>setHistoryOpen(e.currentTarget.open)},
+          h('summary',{className:'vox-drawer-heading'},'DSH 历史访问授权（'+grants.length+'）'),
+          h('p',null,'当前作用域：'+labelFor(scope)+'。这与各会话中的“小紫监听”开关使用同一套授权，只允许按需检索过去和新产生的可见历史，不会自动学习，也不会开启本会话使用小紫。'),
+          h('p',{className:'vox-memory-help'},'普通会话默认关闭监听；小紫会话仅可在其同一作用域监听。子会话、私有、跨工作区或不符合来源权限的会话不会被读取。归档仍须原授权和工作区校验；撤销后不可检索，已经显示的旧引文不能追回。'),
+          state.grantsMetadataUnavailable?h('p',{className:'vox-memory-alert',role:'alert'},'暂时无法核对默认监听来源，以下保留已保存的授权记录；请刷新后重试。'):null,
+          h('p',{className:'vox-memory-help'},'列表优先显示普通会话；小紫会话的默认同域监听和明确授权可在会话开关管理。'),
           picker('history'),
-          h('label',{htmlFor:'vox-history-id'},'普通 DSH 会话 ID（也可手动填写）'),
+          h('label',{htmlFor:'vox-history-id'},'DSH 会话 ID（也可手动填写）'),
           h('input',{id:'vox-history-id',className:'vox-memory-input',autoComplete:'off',value:sourceId,disabled,onChange:e=>{setSourceId(e.target.value);publishLocal('history','');},placeholder:'从 DSH 复制完整会话 ID'}),
           h('button',{type:'button',className:'vox-memory-btn vox-memory-btn-primary',disabled:disabled||!sourceId.trim(),onClick:()=>act({type:'grant-history',scope,sourceId:sourceId.trim()},()=>setSourceId(''),'history')},'授权该会话'),
           localView('history'),
-          h('h3',null,'当前作用域已保存的普通历史授权（'+grants.length+'）'),
-          grants.length?grants.map(grantView):h('p',{className:'vox-memory-help'},'尚无授权。普通历史默认不会被小紫读取。'),
+          h('h3',null,'当前作用域已保存的历史授权（'+grants.length+'）'),
+          grants.length?grants.map(grantView):h('p',{className:'vox-memory-help'},'尚无授权。普通会话默认不会被小紫读取。'),
           h('p',{className:'vox-memory-help'},'撤销只阻止今后回顾，不删除原生会话、记忆或已经显示的引文。')),
 
         inactive.length?h('details',{className:'vox-memory-card'},h('summary',null,'已撤回的记忆（'+inactive.length+'）'),inactive.map(recordView)):null,
@@ -555,8 +561,8 @@ window.__ModuleLoader__.load({
                     onClick: () => act({type: 'reject', scope, id: candidate.id}),
                   }, '拒绝'))))))
           : null,
-        h('section', {className: 'vox-memory-card'},
-          h('h2', null, '已生效的记忆'),
+        h('details', {id:'vox-memory-records-drawer',className:'vox-memory-card',open:recordsOpen,onToggle:e=>setRecordsOpen(e.currentTarget.open)},
+          h('summary',{className:'vox-drawer-heading'},'已生效的记忆（'+records.length+'）'),
           h('p', {className: 'vox-memory-subtle'}, '纠正是替换这条记忆并保留旧版本；撤回会停止使用但保留历史；永久删除不可撤销。'),
           records.length
             ? h('div', {className: 'vox-memory-list'}, records.map(recordView))
@@ -593,7 +599,7 @@ window.__ModuleLoader__.load({
         h('section',{className:'vox-memory-card'},
           h('h2',null,'小紫会话作用域绑定'),
           h('p',null,'这是小紫会话使用哪一组长期记忆的设置，不是普通历史授权，也不表示这里显示的会话都能读取全部历史。'),
-          h('p',{className:'vox-memory-help'},'小紫首次启用时自动默认绑定个人。只有已打开、没有聊天上下文的空白小紫才可切换到个人或自己的工作区；已有对话不能换域。原生会话和记忆不会被复制。'),
+          h('p',{className:'vox-memory-help'},'小紫首次启用时依宿主绑定到对应作用域。空白会话可按允许范围绑定，已有对话不能任意换域。普通模式也可由会话中的“使用小紫”开关明确启用，原生模式不会被替换；会话和记忆不会被复制。'),
           picker('binding'),
           h('label',{htmlFor:'vox-bind-id'},'小紫会话 ID（也可手动填写）'),
           h('input',{id:'vox-bind-id',className:'vox-memory-input',autoComplete:'off',value:bindId,disabled,onChange:e=>{setBindId(e.target.value);publishLocal('binding','');}}),
@@ -608,16 +614,16 @@ window.__ModuleLoader__.load({
             return h('div',{key:type},h('h3',null,bindingName(type)+'（'+rows.length+'）'),
               rows.length?rows.map(bindingView):h('p',{className:'vox-memory-help'},'无'));
           }),
-          h('p',{className:'vox-memory-help'},'归档、清除记忆或原生会话不再可用时，已有绑定记录仍保留；普通模式的旧绑定不会授予记忆访问。')),
+          h('p',{className:'vox-memory-help'},'归档、清除记忆或原生会话不再可用时，已有绑定记录仍保留；绑定本身不是权限；普通模式必须明确开启“使用小紫”后才可读取记忆。')),
         h('details', {className: 'vox-memory-card vox-memory-danger'},
           h('summary', null, '永久删除当前作用域的记忆'),
           h('p',null,'将永久删除：'+labelFor(scope)+'（'+scope+'）'),
           h('ul',{className:'vox-memory-help'},
             h('li',null,records.length+' 条生效记忆 + '+inactive.length+' 条已撤回 / 失效记忆，以及它们的全部修订。'),
             h('li',null,(state.wipeCounts?.[scope]?.candidates??pending.length)+' 条候选（含历史候选）及 '+(state.wipeCounts?.[scope]?.writes??'所有')+' 条记忆写入副本；排队未处理的该作用域记忆也会清除。'),
-            h('li',null,'保留 '+bindings.length+' 个小紫会话绑定、'+grants.length+' 个普通历史授权、DSH 原生会话，以及其他作用域的全部记忆。'),
+            h('li',null,'保留 '+bindings.length+' 个小紫会话绑定、'+grants.length+' 个历史授权、DSH 原生会话，以及其他作用域的全部记忆。'),
             h('li',null,'保留整理运行的安全状态账本和无原文的防重复标记。将来新的小紫会话陈述仍可学习。')),
-          h('p',{className:'vox-memory-help'},'计数为最近刷新时的状态，确认后永久删除该作用域中的全部记忆。不是删除聊天记录或撤销普通历史授权。'),
+          h('p',{className:'vox-memory-help'},'计数为最近刷新时的状态，确认后永久删除该作用域中的全部记忆。不是删除聊天记录或撤销历史授权。'),
           h('label', {htmlFor: 'vox-memory-wipe-confirm', className: 'vox-memory-help'}, '输入 DELETE 以确认'),
           h('input', {
             id: 'vox-memory-wipe-confirm', className: 'vox-memory-input', autoComplete: 'off',
@@ -631,18 +637,213 @@ window.__ModuleLoader__.load({
           localView('wipe')));
     }
 
+    const CONTROL_CSS=`
+      .vox-session-controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:4px 8px; font-size:12px; color:var(--dsw-alias-label-primary); min-width:0; max-width:min(52vw,370px); }
+      .vox-session-controls > div { display:flex; flex-wrap:wrap; align-items:center; }
+      .vox-session-controls button,.vox-session-controls select { background:var(--dsw-alias-bg-base); color:inherit; border:1px solid var(--dsw-alias-border-l2); border-radius:6px; font:inherit; padding:3px 6px; }
+      .vox-session-controls select { max-width:138px; text-overflow:ellipsis; }
+      .vox-session-controls button:not(:disabled) { cursor:pointer; }
+      .vox-session-controls button[aria-checked="true"] { color:var(--dsw-alias-brand-primary); border-color:var(--dsw-alias-brand-primary); }
+      .vox-session-controls .vox-session-status { font-size:11px; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; }
+      .vox-session-controls .vox-session-error { color:var(--dsw-alias-state-error-primary); }
+      .vox-listener-page { width:100%; height:100%; overflow:auto; padding:24px 28px 64px; box-sizing:border-box; }
+      .vox-listener-content { max-width:820px; margin:auto; }
+      .vox-listener-row { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:12px 0; border-top:1px solid var(--dsw-alias-border-l1); }
+      .vox-listener-row > div { min-width:0; overflow-wrap:anywhere; }
+      .vox-drawer-heading { cursor:pointer; font-size:16px; font-weight:600; line-height:1.4; }
+      .vox-memory-card[open] > .vox-drawer-heading { margin-bottom:12px; }
+      @media(max-width:640px){.vox-listener-page{padding:16px 14px 48px}.vox-session-controls{gap:3px;font-size:11px}}
+    `;
+    function nativeStamp(props) {
+      const sessions=props?.useSessions?.(s=>(s.ids??[]).map(id=>{
+        const row=s.byId?.[id];return [id,row?.updatedAt,row?.displayTitle,row?.projectionValues?.agentPreset].join('\u001f');
+      }).join('\u001e'));
+      const archives=props?.useWorkspaces?.(s=>JSON.stringify([(s.archivedSessionIds??[]),(s.items??[]).map(w=>[w.workspaceId,w.title,w.sessionIds]) ]));
+      return String(sessions??'')+'\u001d'+String(archives??'');
+    }
+    function useChanges(subscribe) {
+      const [version,setVersion]=useState(0);
+      useEffect(()=>subscribe?.(()=>setVersion(n=>n+1)),[subscribe]);
+      return [version,()=>setVersion(n=>n+1)];
+    }
+    function controlScopeName(scope,view){
+      if(scope==='personal')return '个人';
+      const own=view?.workspaceId?'workspace:'+encodeURIComponent(view.workspaceId):null;
+      return scope===own?'工作区 · '+(view.workspaceTitle??view.workspaceId):scopeName(scope);
+    }
+    function cleanScopes(values) {
+      return [...new Set((Array.isArray(values)?values:[]).filter(s=>typeof s==='string'&&(s==='personal'||s.startsWith('workspace:'))))];
+    }
+    function SessionControls({callHost,subscribe,sessionId,nativePreset,running,workspaceStamp,removed,seat}) {
+      const [snapshot,setSnapshot]=useState(null),[loading,setLoading]=useState(true),[readError,setReadError]=useState('');
+      const [sourceChoice,setSourceChoice]=useState(''),[receiverChoice,setReceiverChoice]=useState('');
+      const [busy,setBusy]=useState(''),[feedback,setFeedback]=useState(null);
+      const mutation=useRef(null);
+      const [version,refresh]=useChanges(subscribe);
+      useEffect(()=>{
+        let live=true;
+        const controller=new AbortController();
+        setLoading(true);setReadError('');
+        callHost('session-controls',{sessionId},controller.signal).then(result=>{
+          if(!live)return;
+          if(result?.ok&&result.value?.sessionId===sessionId){
+            setSnapshot(result.value);
+          }else{
+            setSnapshot(null);setReadError(result?.error?.message??'无法读取本会话的小紫权限。');
+          }
+        }).catch(()=>{if(live){setSnapshot(null);setReadError('连接中断，无法确认本会话的小紫权限。')}}).finally(()=>{if(live)setLoading(false)});
+        return()=>{live=false;controller.abort()};
+      },[callHost,sessionId,nativePreset,running,workspaceStamp,removed,version]);
+      useEffect(()=>()=>{mutation.current?.abort();mutation.current=null},[sessionId]);
+      async function change(type,scope,enabled){
+        if(mutation.current||loading||!snapshot||!scope)return;
+        const controller=new AbortController();mutation.current=controller;setBusy(type);setFeedback(null);
+        try{
+          const result=await callHost('action',{type,sessionId,scope,enabled},controller.signal);
+          if(controller.signal.aborted)return;
+          if(!result?.ok)setFeedback({error:true,text:result?.error?.message??'小紫权限未能更新。'});
+          else setFeedback({error:false,text:result.value?.message??'权限已保存。'});
+        }catch{if(!controller.signal.aborted)setFeedback({error:true,text:'连接中断，请刷新确认权限是否已保存。不会自动重试。'})}
+        finally{if(mutation.current===controller){mutation.current=null;setBusy('');refresh()}}
+      }
+      if(readError)return h('div',{className:'vox-session-controls'},h('style',null,CONTROL_CSS),
+        h('span',{className:'vox-session-error',role:'alert'},readError),
+        h('button',{type:'button',onClick:refresh},'重试读取权限'));
+      if(!snapshot?.exists)return h('div',{className:'vox-session-controls'},h('style',null,CONTROL_CSS),
+        h('span',{className:'vox-session-status'},loading?'正在核实小紫权限…':'此会话暂无可管理的小紫权限。'));
+      const source=snapshot.source??{},receiver=snapshot.receiver??{};
+      const sourceScopes=cleanScopes(source.scopes),stored=cleanScopes(source.storedScopes),enabledScopes=cleanScopes([...sourceScopes,...stored]);
+      const sourceAllowed=cleanScopes(source.allowedScopes);
+      const sourceChoices=cleanScopes([...sourceAllowed,...enabledScopes]);
+      const selectedSource=sourceChoices.includes(sourceChoice)?sourceChoice:sourceChoices.includes(source.scope)?source.scope:sourceChoices[0];
+      const sourceOn=enabledScopes.includes(selectedSource),sourceActive=sourceScopes.includes(selectedSource);
+      const receiverAllowed=cleanScopes(receiver.allowedScopes);
+      const receiverOn=receiver.enabled===true||receiver.storedEnabled===true;
+      const selectedReceiver=receiverOn?receiver.scope:receiverAllowed.includes(receiverChoice)?receiverChoice:receiverAllowed.includes(receiver.scope)?receiver.scope:receiverAllowed[0];
+      const blocked=loading||busy!=='';
+      const sourceWritable=!!selectedSource&&(sourceOn||sourceAllowed.includes(selectedSource))&&snapshot.canToggleSource===true;
+      const receiverWritable=!!selectedReceiver&&snapshot.canToggleReceiver===true&&(receiverOn||(!running&&receiverAllowed.includes(selectedReceiver)));
+      const scopeLabel=s=>controlScopeName(s,snapshot);
+      return h('div',{className:'vox-session-controls',role:'group','aria-label':'本会话的小紫权限','data-vox-memory-seat':seat},
+        h('style',null,CONTROL_CSS),
+        h('div',{className:'vox-memory-row',style:{gap:'4px'}},
+          sourceChoices.length>1?h('select',{'aria-label':'小紫检索作用域',value:selectedSource,disabled:blocked,onChange:e=>setSourceChoice(e.target.value)},
+            ...sourceChoices.map(s=>h('option',{key:s,value:s},scopeLabel(s)+(sourceScopes.includes(s)?' · 开':stored.includes(s)?' · 已存/不可读':' · 关')))):null,
+          sourceChoices.length===1?h('span',{className:'vox-session-status'},scopeLabel(selectedSource)):null,
+          h('button',{type:'button',role:'switch','aria-label':'小紫可检索此会话','aria-checked':sourceOn,
+            title:'只允许小紫在所选作用域按需检索本会话；不会开启本会话的长期记忆或修改模式。'+(selectedSource?' · '+scopeLabel(selectedSource):''),
+            disabled:blocked||!sourceWritable,onClick:()=>change('set-source',selectedSource,!sourceOn)},'小紫监听 '+(sourceActive?'开':sourceOn?'已存/不可读':'关'))),
+        h('div',{className:'vox-memory-row',style:{gap:'4px'}},
+          !receiverOn&&receiverAllowed.length>1?h('select',{'aria-label':'本会话使用小紫的作用域',value:selectedReceiver,disabled:blocked||!receiverWritable,onChange:e=>setReceiverChoice(e.target.value)},
+            ...receiverAllowed.map(s=>h('option',{key:s,value:s},scopeLabel(s)))):selectedReceiver?h('span',{className:'vox-session-status'},scopeLabel(selectedReceiver)):null,
+          h('button',{type:'button',role:'switch','aria-label':'在本会话使用小紫','aria-checked':receiverOn,
+            title:'独立开启本会话的小紫记忆上下文、工具和学习。原生模式与权限保持不变。'+(selectedReceiver?' · '+scopeLabel(selectedReceiver):''),
+            disabled:blocked||!receiverWritable,onClick:()=>change('set-receiver',selectedReceiver,!receiverOn)},'使用小紫 '+(receiverOn?(receiver.enabled!==true||receiver.active===false?'已开/未挂载':'开'):'关'))),
+        enabledScopes.length>1?h('span',{className:'vox-session-status'},'监听已保存：'+enabledScopes.map(scopeLabel).join('、')+'（只切换所选范围）'):null,
+        snapshot.reason?h('span',{className:'vox-session-status'},snapshot.reason):running&&!receiverOn?h('span',{className:'vox-session-status'},'正在运行，结束后可开启使用小紫。'):null,
+        loading||busy?h('span',{className:'vox-session-status',role:'status'},'同步中…'):null,
+        feedback?h('span',{className:feedback.error?'vox-session-error':'vox-session-status',role:feedback.error?'alert':'status'},feedback.text):null);
+    }
+
+    function ListenerPanel({callHost,subscribe,openSession,stamp}) {
+      const [snapshot,setSnapshot]=useState(null),[loading,setLoading]=useState(true),[error,setError]=useState('');
+      const [open,setOpen]=useState(true),[renaming,setRenaming]=useState(false),[draft,setDraft]=useState(''),[saving,setSaving]=useState(false);
+      const renameFlight=useRef(null),[version,refresh]=useChanges(subscribe);
+      useEffect(()=>{
+        let live=true;const controller=new AbortController();setLoading(true);setError('');
+        callHost('list-listeners',null,controller.signal).then(result=>{
+          if(!live)return;
+          if(result?.ok)setSnapshot(result.value);
+          else{setSnapshot(null);setError(result?.error?.message??'无法读取监听会话。')}
+        }).catch(()=>{if(live){setSnapshot(null);setError('无法读取监听会话，请重试。')}}).finally(()=>{if(live)setLoading(false)});
+        return()=>{live=false;controller.abort()};
+      },[callHost,stamp,version]);
+      useEffect(()=>()=>{renameFlight.current?.abort();renameFlight.current=null},[]);
+      const name=snapshot?.name||'小紫监听的会话';
+      async function rename(){
+        const text=draft.trim();if(!text||text===name||renameFlight.current)return;
+        const controller=new AbortController();renameFlight.current=controller;setSaving(true);setError('');
+        try{
+          const r=await callHost('action',{type:'rename-listeners',name:text},controller.signal);
+          if(controller.signal.aborted)return;
+          if(r?.ok){setRenaming(false);refresh()}else setError(r?.error?.message??'改名失败。');
+        }catch{if(!controller.signal.aborted)setError('连接中断，请刷新核对分区名称。')}
+        finally{if(renameFlight.current===controller){renameFlight.current=null;setSaving(false)}}
+      }
+      const rows=[...(snapshot?.items??[])].sort((a,b)=>(Number(b.updatedAt)||0)-(Number(a.updatedAt)||0)||String(a.id).localeCompare(String(b.id)));
+      return h('div',{className:'vox-listener-page'},h('style',null,CSS+CONTROL_CSS),
+        h('div',{className:'vox-listener-content'},
+          h('header',{className:'vox-memory-head'},h('h1',null,name),
+            h('p',{className:'vox-memory-subtle'},'独立的虚拟会话分区。这里只显示已开启小紫监听且仍存在的原生会话，不移动、复制或修改原 DSH 工作区，也不会自动学习聊天内容。')),
+          h('div',{className:'vox-memory-row'},
+            h('button',{type:'button',className:'vox-memory-btn',disabled:loading,onClick:refresh},'刷新监听列表'),
+            h('button',{type:'button',className:'vox-memory-btn',disabled:loading||saving||!snapshot,onClick:()=>{setDraft(name);setRenaming(true)}},'修改分区名称')),
+          renaming?h('div',{className:'vox-memory-editor'},
+            h('label',{htmlFor:'vox-listener-name'},'分区名称'),
+            h('input',{id:'vox-listener-name',className:'vox-memory-input',value:draft,maxLength:80,disabled:saving,onChange:e=>setDraft(e.target.value)}),
+            h('div',{className:'vox-memory-row'},
+              h('button',{type:'button',className:'vox-memory-btn vox-memory-btn-primary',disabled:saving||!draft.trim()||draft.trim()===name,onClick:rename},saving?'保存中…':'保存名称'),
+              h('button',{type:'button',className:'vox-memory-btn',disabled:saving,onClick:()=>setRenaming(false)},'取消'))):null,
+          error?h('p',{className:'vox-memory-alert',role:'alert'},error):null,
+          h('details',{className:'vox-memory-card',open,onToggle:e=>setOpen(e.currentTarget.open)},
+            h('summary',{className:'vox-drawer-heading'},name+'（'+rows.length+'）'),
+            loading?h('p',{role:'status',className:'vox-memory-help'},'正在同步监听会话…'):null,
+            !loading&&snapshot&&rows.length===0?h('p',{className:'vox-memory-help'},'尚无开启监听的可用会话。'):null,
+            ...rows.map(r=>h('div',{className:'vox-listener-row',key:r.id},
+              h('div',null,h('strong',null,r.title??'未命名会话'),
+                h('p',{className:'vox-memory-help'},(r.workspaceTitle?'工作区 · '+r.workspaceTitle:r.workspaceId?'工作区 · '+r.workspaceId:'未归属工作区')+(r.archived?' · 已归档':'')+' · '+dateOf(r.updatedAt)),
+                h('p',{className:'vox-memory-help'},'授权范围：'+cleanScopes(r.scopes).map(s=>controlScopeName(s,r)).join('、')+(r.defaulted?' · 默认同域来源':'')),
+                h('code',{className:'vox-memory-mono',title:r.id},r.id)),
+              h('button',{type:'button',className:'vox-memory-btn',disabled:loading||r.archived===true,
+                title:r.archived?'宿主不允许直接打开已归档会话，请先用原生入口取消归档。':'打开原生 DSH 会话',
+                onClick:()=>{try{openSession(r.id)}catch{setError('宿主无法打开该会话，请刷新核对其状态。')}}},
+                r.archived?'已归档':'打开原会话'))))));
+    }
+
     function label() {
       return typeof navigator !== 'undefined' && /^zh\b/i.test(navigator.language ?? '') ? '小紫记忆' : 'Vox Memory';
     }
 
     return {
-      inject: ['slots', 'connection'],
+      inject: ['slots', 'connection', 'uiWorkspace'],
       apply(ctx) {
-        const callHost = (endpoint, payload, signal) => ctx.connection.rpc.call(
-          '/vox-memory', endpoint, payload ?? null, signal ?? new AbortController().signal,
-        );
-        function Section() {
-          return h(MemorySettings, {callHost});
+        // All three surfaces share one invalidation signal after an authorization
+        // mutation. The persisted host state (never this signal) determines access.
+        const listeners=new Set();
+        const subscribe=fn=>{listeners.add(fn);return()=>listeners.delete(fn)};
+        const accessActions=new Set(['grant-history','revoke-history','bind-session','set-source','set-receiver','rename-listeners']);
+        async function callHost(endpoint,payload,signal){
+          try{return await ctx.connection.rpc.call('/vox-memory',endpoint,payload??null,signal??new AbortController().signal)}
+          finally{
+            if(endpoint==='action'&&accessActions.has(payload?.type))for(const notify of [...listeners]){try{notify()}catch{}}
+          }
+        }
+        function SessionSeat(props,seat){
+          const sessionId=props.sessionId;
+          const preset=props.useSessions?.(state=>state.byId?.[sessionId]?.projectionValues?.agentPreset);
+          const running=props.useSession?.(value=>value.running),removed=props.useSession?.(value=>value.removed);
+          const workspaceStamp=props.useWorkspaces?.(s=>JSON.stringify([(s.archivedSessionIds??[]).includes(sessionId),
+            (s.items??[]).filter(w=>(w.sessionIds??[]).includes(sessionId)).map(w=>[w.workspaceId,w.title])]));
+          return sessionId?h(SessionControls,{key:sessionId,callHost,subscribe,sessionId,nativePreset:preset,running,removed,workspaceStamp,seat}):null;
+        }
+        function VirtualPanel(props){
+          return h(ListenerPanel,{callHost,subscribe,openSession:id=>ctx.uiWorkspace.openSession(id),stamp:nativeStamp(props)});
+        }
+        function Section(props){
+          return h(MemorySettings,{callHost,subscribe,stamp:nativeStamp(props)});
+        }
+        // Public session seats: the hero is mounted after a real native Session
+        // exists; the utility row is before the existing header More button.
+        // No registration replaces the preset selector, header or workspace tree.
+        for(const name of ['conversation.hero.options','conversation.session.header.utilities']){
+          ctx.slots.inject(name,()=>ctx.slots.register({name,id:'vox-memory-session-controls',order:75},props=>SessionSeat(props,name==='conversation.hero.options'?'hero':'header')));
+        }
+        const panelId='vox-memory-listeners';
+        if(typeof ctx.uiWorkspace?.openSession==='function'){
+          ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:panelId},VirtualPanel));
+          ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({
+            name:'sidebar.panellist',id:panelId,order:47,label:()=> '小紫监听',
+          },()=>h('svg',{width:20,height:20,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.6,'aria-hidden':true},h('path',{d:'M3 6h7l2 2h9v11H3z'}),h('path',{d:'M8 13h8M8 16h6'}))));
         }
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section', id: 'vox-memory', order: 30, label,

@@ -4,7 +4,7 @@ DSH（DeepSeek Harness）语音助手插件的双端开发源码。这里是**�
 
 ## DSH 原生插件改写（实施中）
 
-原生插件位于 `packages/`。`packages/dsh-companion` 把小紫前端和语音链路接到 DSH 原生 Agent/Session；`packages/dsh-memory` 为小紫提供按原文证据自动晋升的事实/偏好、owner 可编辑的记忆页、按需的授权历史回顾，以及只在手动确认后发生的一次模型整理。普通 DSH 会话不自动接入小紫的个人记忆。
+原生插件位于 `packages/`。`packages/dsh-companion` 把小紫前端和语音链路接到 DSH 原生 Agent/Session；`packages/dsh-memory` 为小紫提供按原文证据自动晋升的事实/偏好、owner 可编辑的记忆页、按需的授权历史回顾，以及只在手动确认后发生的一次模型整理。普通 DSH 会话默认既不成为历史来源，也不接入小紫个人记忆；owner 可分别开启“可检索此会话”和“在本会话使用小紫”，复用实际原生 Agent/preset，不替换宿主工作区。使用原生公开插槽及独立虚拟监听面板。
 
 - [小紫记忆：使用方法](packages/dsh-memory/README.md) · [写入契约](docs/spec/memory-write-contract.md) · [RC.5 隔离验收与复现](docs/vox-memory-acceptance.md)
 - [Companion 迁移与语音验收边界](docs/vox-companion-parity.md) · [早期原生插件实施记录](docs/vox-native-plugin.md)

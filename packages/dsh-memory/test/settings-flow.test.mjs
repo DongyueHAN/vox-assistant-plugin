@@ -251,7 +251,7 @@ test('native picker explicitly loads metadata, selects without granting, scopes 
    throw Error('unexpected action');
  }});
  const ui=mount(host);await ui.flush();
- const his=()=>sectionOf(ui.tree,'普通 DSH 历史访问授权'),bind=()=>sectionOf(ui.tree,'小紫会话作用域绑定');
+ const his=()=>inputOf(ui.tree,'vox-memory-history-drawer'),bind=()=>sectionOf(ui.tree,'小紫会话作用域绑定');
  assert.ok(textOf(ui.tree).includes('自动学习（小紫用户陈述）'));
  assert.ok(textOf(bind()).includes('自动默认绑定（1）'));assert.ok(textOf(bind()).includes('手动绑定（1）'));
  assert.ok(textOf(bind()).includes('已归档，保留绑定'));assert.ok(!textOf(bind()).includes('xiaozi-other-scope'));
@@ -260,9 +260,9 @@ test('native picker explicitly loads metadata, selects without granting, scopes 
  await button(his(),'授权该会话').props.onClick();await ui.flush();
  assert.ok(textOf(his()).includes('这是小紫会话，不是普通 DSH 历史来源。'));
  assert.ok(!nodes(ui.tree).filter(n=>n.props.role==='alert').some(n=>!nodes(his()).includes(n)),'error is local');
- const search=nodes(his()).find(n=>n.props['aria-label']==='筛选普通 DSH 会话');
+ const search=nodes(his()).find(n=>n.props['aria-label']==='筛选 DSH 会话');
  search.props.onChange({target:{value:'普通归档'}});await ui.flush();
- await button(his(),'查找普通 DSH 会话').props.onClick();await ui.flush();
+ await button(his(),'查找 DSH 会话').props.onClick();await ui.flush();
  assert.deepEqual(host.calls.find(c=>c.method==='session-catalog').payload,{scope:personal,purpose:'history',query:'普通归档'});
  assert.ok(textOf(his()).includes(nativeId));assert.ok(textOf(his()).includes('普通归档标题'));assert.ok(textOf(his()).includes('已归档'));
  const picks=nodes(his()).filter(n=>n.type==='button'&&n.children.includes('选择此历史会话'));
@@ -271,7 +271,7 @@ test('native picker explicitly loads metadata, selects without granting, scopes 
  assert.equal(host.calls.filter(c=>c.method==='action').length,1,'select is not grant');
  await button(his(),'授权该会话').props.onClick();await ui.flush();
  assert.equal(host.calls.filter(c=>c.method==='action').at(-1).payload.sourceId,nativeId);
- assert.ok(textOf(his()).includes('当前作用域已保存的普通历史授权（1）'));
+ assert.ok(textOf(his()).includes('当前作用域已保存的历史授权（1）'));
  await button(bind(),'查找小紫会话').props.onClick();await ui.flush();
  button(bind(),'选择此小紫会话').props.onClick();await ui.flush();
  assert.equal(inputOf(ui.tree,'vox-bind-id').props.value,blankId);
@@ -280,12 +280,12 @@ test('native picker explicitly loads metadata, selects without granting, scopes 
  await button(bind(),'绑定空白小紫会话').props.onClick();await ui.flush();
  assert.deepEqual(host.calls.filter(c=>c.method==='action').at(-1).payload,{type:'bind-session',sessionId:blankId,scope:workspace});
  const wipe=()=>nodes(ui.tree).find(n=>n.type==='details'&&textOf(n.children[0])==='永久删除当前作用域的记忆');
- assert.ok(textOf(wipe()).includes('个人（personal）'));assert.ok(textOf(wipe()).includes('保留 2 个小紫会话绑定、1 个普通历史授权'));
+ assert.ok(textOf(wipe()).includes('个人（personal）'));assert.ok(textOf(wipe()).includes('保留 2 个小紫会话绑定、1 个历史授权'));
  assert.ok(textOf(wipe()).includes('3 条候选'));assert.ok(button(wipe(),'永久删除当前作用域的记忆').props.disabled);
  inputOf(ui.tree,'vox-memory-wipe-confirm').props.onChange({target:{value:'DELETE'}});await ui.flush();
  await button(wipe(),'永久删除当前作用域的记忆').props.onClick();await ui.flush();
  assert.deepEqual(host.calls.filter(c=>c.method==='action').at(-1).payload,{type:'wipe',scope:personal,confirmText:'DELETE'});
- assert.ok(textOf(bind()).includes('自动默认绑定（1）'));assert.ok(textOf(his()).includes('当前作用域已保存的普通历史授权（1）'));
+ assert.ok(textOf(bind()).includes('自动默认绑定（1）'));assert.ok(textOf(his()).includes('当前作用域已保存的历史授权（1）'));
  await choose(ui,workspace);
  assert.ok(textOf(his()).includes('outside-personal-grant'));assert.ok(!textOf(his()).includes(nativeId));
  assert.ok(textOf(bind()).includes('xiaozi-other-scope'));assert.ok(!textOf(bind()).includes('xiaozi-default-id'));

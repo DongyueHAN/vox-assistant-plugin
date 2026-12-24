@@ -1,4 +1,4 @@
-import {MemoryError, PERSONAL_SCOPE} from '../core/index.js';
+import {MemoryError, PERSONAL_SCOPE, workspaceScope} from '../core/index.js';
 
 export const MEMORY_RPC_CHANNEL = '/vox-memory';
 
@@ -22,7 +22,7 @@ function publicState(engine,grants=[]) {
     const previews = {};
     for (const scope of scopes) previews[scope] = engine.promptForScopeSync(scope).text;
     return {
-      schemaVersion: 3,
+      schemaVersion: 4,
       inactive:allRecords.filter(r=>r.state!=='active'),
       scopes,
       records: records.map((record) => JSON.parse(JSON.stringify(record))),
@@ -40,30 +40,114 @@ function requireScope(scope, allowed) {
   return scope;
 }
 
+function requireSessionId(id) {
+  if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,160}$/u.test(id))
+    throw new MemoryError('INVALID_INPUT','会话 ID 格式无效；请填写完整 ID。');
+  return id;
+}
+function explicitScope(scope,optional=false){
+  if(scope===undefined&&optional)return undefined;
+  if(scope===PERSONAL_SCOPE)return scope;
+  if(typeof scope==='string'&&scope.startsWith('workspace:')){
+    try {
+      const id=decodeURIComponent(scope.slice('workspace:'.length));
+      if(!/[\u0000-\u001f\u007f]/u.test(id)&&workspaceScope(id)===scope)return scope;
+    }catch{}
+  }
+  throw new MemoryError('INVALID_SCOPE','请选择明确的个人或工作区作用域。');
+}
+function requireEnabled(value){
+  if(typeof value!=='boolean')throw new MemoryError('INVALID_INPUT','请明确指定开启或关闭状态。');
+  return value;
+}
+function listenerName(value){
+  if(typeof value!=='string'||/[\u0000-\u001f\u007f]/u.test(value))throw new MemoryError('INVALID_INPUT','请输入有效的分区名称。');
+  const name=value.trim();
+  if(!name||name.length>80)throw new MemoryError('INVALID_INPUT','分区名称需要 1–80 个字符。');
+  return name;
+}
+
 /**
  * Owner-only management operations for the settings UI. Agent tools never call
  * this layer and cannot use it to read another scope. The transport must pass
  * an authenticated owner peer; the settings page is not a trust boundary.
  */
-export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sessionCatalog}) {
+export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sessionCatalog,
+  sessionControls,setSource,setReceiver,listListeners,renameListeners,effectiveGrants}) {
   const grants=()=>historyAccess?.list()??[];
   const state=()=>publicState(engine,grants());
-  async function ownerState(){
-    const current=await state(),authorizations=grants();
+  async function ownerState(signal){
+    // Derive metadata-driven defaults only for an explicit owner state read.
+    // Structural rows survive an unavailable source and must stay revocable.
+    let authorizations=grants(),grantsMetadataUnavailable=false,effectiveKeys;
+    const key=g=>JSON.stringify([g.scope,g.sourceId]);
+    if(effectiveGrants){
+      try {
+        const derived=await effectiveGrants(signal);
+        signal?.throwIfAborted();
+        if(!Array.isArray(derived))throw new Error('invalid effective grants');
+        // Re-read persisted rows after the async metadata read; a revocation
+        // during the read must not restore a disabled row in this projection.
+        authorizations=grants();
+        effectiveKeys=new Set();
+        const byKey=new Map(authorizations.map(g=>[key(g),g]));
+        const all=historyAccess?.all?.();
+        const saved=new Map((Array.isArray(all)?all:authorizations).map(g=>[key(g),g]));
+        for(const g of derived){
+          if(!g||typeof g.scope!=='string'||typeof g.sourceId!=='string'||g.enabled===false)continue;
+          const k=key(g),persisted=saved.get(k);
+          if(persisted?.enabled===false)continue;
+          if(persisted&&(persisted.grantVersion!==g.grantVersion||
+              (persisted.mode??'manual')!==(g.mode??'manual')||persisted.grantedAt!==g.grantedAt))continue;
+          byKey.set(k,{...byKey.get(k),...g});
+          if(g.effective!==false)effectiveKeys.add(k);
+        }
+        authorizations=[...byKey.values()];
+      }catch(error){
+        signal?.throwIfAborted();
+        authorizations=grants();
+        grantsMetadataUnavailable=true;
+        effectiveKeys=undefined;
+      }
+    }
+    const current=await publicState(engine,authorizations);
     const candidates=await engine.listCandidates(),writes=await engine.listWrites();
     const wipeCounts=Object.fromEntries(current.scopes.map(scope=>[scope,{
       candidates:candidates.filter(c=>c.scope===scope).length,
       writes:writes.filter(w=>w.scope===scope).length,
       queued:writes.filter(w=>w.scope===scope&&w.state==='queued').length,
     }]));
-    return {...current,grants:authorizations,wipeCounts,model:organizer?.target()??null,
-      ...(sessionCatalog?.describe(current.bindings,authorizations)??{})};
+    const catalogState=sessionCatalog?.describe(current.bindings,authorizations)??{};
+    if(effectiveKeys&&Array.isArray(catalogState.grantAvailability)){
+      catalogState.grantAvailability=catalogState.grantAvailability.map(g=>{
+        const effective=effectiveKeys.has(key(g));
+        return {...g,effective,...(!effective&&!g.reason?{reason:'原会话可用性或所属作用域需重新核查；已保存授权不会自动移除。'}:{})};
+      });
+    }
+    return {...current,grants:authorizations,wipeCounts,model:organizer?.target()??null,grantsMetadataUnavailable,...catalogState};
   }
   async function action(payload,signal) {
     if (!payload || typeof payload !== 'object') {
       throw new MemoryError('INVALID_INPUT', 'action payload must be an object');
     }
     const type = payload.type;
+    if(type==='set-source'){
+      if(!setSource)throw new MemoryError('UNAVAILABLE','会话历史授权服务不可用。');
+      const id=requireSessionId(payload.sessionId),scope=explicitScope(payload.scope),enabled=requireEnabled(payload.enabled);
+      const result=await setSource(id,scope,enabled,signal);
+      return {message:enabled?'已开启当前作用域的会话历史检索权限。':'已关闭当前作用域的会话历史检索权限。',...result};
+    }
+    if(type==='set-receiver'){
+      if(!setReceiver)throw new MemoryError('UNAVAILABLE','会话记忆服务不可用。');
+      const id=requireSessionId(payload.sessionId),enabled=requireEnabled(payload.enabled),scope=explicitScope(payload.scope,true);
+      const result=await setReceiver(id,enabled,scope,signal);
+      return {message:enabled?'已开启本会话的小紫记忆。':'已关闭本会话的小紫记忆。',...result};
+    }
+    if(type==='rename-listeners'){
+      if(!renameListeners)throw new MemoryError('UNAVAILABLE','监听会话分区不可用。');
+      const name=listenerName(payload.name),result=await renameListeners(name);
+      return {message:'已更改小紫监听会话分区名称。',name,...result};
+    }
     if(['correct','retract','forget'].includes(type)&&(!payload.expected||typeof payload.expected.scope!=='string'||!Number.isSafeInteger(payload.expected.revision)||payload.expected.revision<1))throw new MemoryError('REVISION_REQUIRED','Refresh and select the exact record version.');
     if(type==='bind-session'){
       if(!bindScope)throw new MemoryError('UNAVAILABLE','小紫会话绑定服务不可用。');
@@ -79,10 +163,13 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sess
         const result=await organizer.organize(payload,signal);
         return {...result,message:'整理完成：更新 '+result.changed+' 条，保留未决冲突 '+result.unresolved.length+' 组。'+(result.checkpointPending?' 已持久提交，等待重放。':'')};
       }
-      if(!historyAccess)throw new MemoryError('UNAVAILABLE','宿主历史授权服务不可用。');
-      if(type==='grant-history')await historyAccess.allow(scope,payload.sourceId,signal);
-      else await historyAccess.revoke(scope,payload.sourceId);
-      return {message:type==='grant-history'?'已授权该历史会话；未复制或学习其内容。':'已撤销今后的历史读取。'};
+      if(!setSource&&!historyAccess)throw new MemoryError('UNAVAILABLE','宿主历史授权服务不可用。');
+      const id=requireSessionId(payload.sourceId);
+      let result;
+      if(setSource)result=await setSource(id,scope,type==='grant-history',signal);
+      else if(type==='grant-history')await historyAccess.allow(scope,id,signal);
+      else await historyAccess.revoke(scope,id,signal);
+      return {message:type==='grant-history'?'已授权该历史会话；未复制或学习其内容。':'已撤销今后的历史读取。',...result};
     }
     if (type === 'confirm') {
       const candidate = (await engine.listCandidates()).find((item) => item.id === payload.id);
@@ -143,7 +230,15 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sess
       return {ok: false, error: {code: 'ABORTED', message: 'Request was aborted.', details: {}}};
     }
     try {
-      if (endpoint === 'state') return {ok:true,value:await ownerState()};
+      if (endpoint === 'state') return {ok:true,value:await ownerState(signal)};
+      if(endpoint==='session-controls'){
+        if(!sessionControls)throw new MemoryError('UNAVAILABLE','会话控制状态不可用。');
+        return {ok:true,value:await sessionControls(requireSessionId(payload?.sessionId),signal)};
+      }
+      if(endpoint==='list-listeners'){
+        if(!listListeners)throw new MemoryError('UNAVAILABLE','监听会话分区不可用。');
+        return {ok:true,value:await listListeners(signal)};
+      }
       if(endpoint==='session-catalog'){
         if(!sessionCatalog)throw new MemoryError('UNAVAILABLE','宿主会话列表不可用；仍可手动填写完整会话 ID。');
         const current=await state();
@@ -163,6 +258,7 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sess
       if (error instanceof MemoryError) {
         return {ok: false, error: {code: error.code, message: error.message, details: {}}};
       }
+      if(signal?.aborted)return {ok:false,error:{code:'ABORTED',message:'Request was aborted.',details:{}}};
       return {ok: false, error: {code: 'INTERNAL', message: 'The memory operation failed. Check the DSH log for details.', details: {}}};
     }
   };

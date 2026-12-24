@@ -151,7 +151,85 @@ try{
  const wide=await edit('合成编辑第一条','合成实际宽屏纠正',2,1180);
  await cdp('Emulation.setDeviceMetricsOverride',{width:520,height:780,deviceScaleFactor:1,mobile:false});await sleep(250);
  const narrow=await edit('合成实际宽屏纠正','合成实际窄屏纠正',3,520);
- console.log(JSON.stringify({passed:true,actualRC5WebSettings:true,realBrowser:'isolated headless Edge',twoRecords:true,wide,narrow,actualOwnerRpcRevisionHistory:true}));
+ // Exercise both new settings drawers through real pointer clicks. Collapsed
+ // disclosures preserve the previously saved correction and the authorization UI.
+ for(const id of ['vox-memory-history-drawer','vox-memory-records-drawer']){
+  const drawer='document.getElementById('+JSON.stringify(id)+')',summary=drawer+'?.querySelector("summary")';
+  await click(summary,'collapse '+id);await find(drawer+'?.open===false','collapsed '+id);
+  await click(summary,'expand '+id);await find(drawer+'?.open===true','expanded '+id);
+ }
+ await cdp('Emulation.setDeviceMetricsOverride',{width:1180,height:900,deviceScaleFactor:1,mobile:false});await sleep(250);
+ async function closeSettings(){
+  await key('keyDown','Escape','Escape',0,27);await key('keyUp','Escape','Escape',0,27);
+  await find('!('+dialog+')','closed native settings dialog');
+ }
+ async function reopenSettings(){
+  await key('keyDown',',','Comma',3,188);await key('keyUp',',','Comma',3,188);await sleep(500);
+  if(!await evaluate('Boolean('+dialog+')')){
+   await click(buttons('button',`e=>/^(settings|设置|account menu|account and settings|账户菜单|账号菜单)$/i.test(e.getAttribute('aria-label')??'')`),'native settings launcher again');
+   if(!await evaluate('Boolean('+dialog+')'))await click(buttons('[role="menuitem"],button',`e=>/^(Settings|设置)/i.test(e.textContent.trim())&&(e.getAttribute('role')==='menuitem'||e.closest('[role="menu"]'))`),'settings menu item again');
+  }
+  await click(nav,'Vox Memory settings again');
+  await find('document.getElementById("vox-memory-history-drawer")','memory settings loaded');
+ }
+ assert.ok(proof.workspaceId&&proof.sessionId,'native workspace fixture required');
+ await closeSettings();
+ const nativeRow='document.querySelector('+JSON.stringify('[data-row-key="session:'+proof.sessionId+'"]')+')';
+ if(!await evaluate('Boolean('+nativeRow+')')){
+  const group=buttons('[role="treeitem"]',`e=>e.textContent.includes('合成界面工作区')&&e.getAttribute('aria-expanded')==='false'`);
+  await click(group,'expand native fixture workspace');
+ }
+ await click(nativeRow,'open existing native workspace session');
+ const groupFor=seat=>'document.querySelector('+JSON.stringify('[data-vox-memory-seat="'+seat+'"]')+')';
+ const sourceFor=seat=>groupFor(seat)+'?.querySelector(\'[role="switch"][aria-label="小紫可检索此会话"]\')';
+ const receiverFor=seat=>groupFor(seat)+'?.querySelector(\'[role="switch"][aria-label="在本会话使用小紫"]\')';
+ async function switchState(expr,on,description){
+  await find(`(${expr})?.getAttribute('aria-checked')===${JSON.stringify(String(on))}&&!((${expr})?.disabled)`,description);
+ }
+ const hs=sourceFor('header'),hr=receiverFor('header');
+ await switchState(hs,false,'ordinary source default off in native header');await switchState(hr,false,'ordinary receiver default off in native header');
+ const chosenSource=await evaluate(groupFor('header')+'?.querySelector(\'select[aria-label="小紫检索作用域"]\')?.value??"personal"');
+ assert.equal(chosenSource,'personal','ordinary fixture begins with personal scope selected, not automatic grant');
+ await click(hs,'header source on');await switchState(hs,true,'header source on saved');await switchState(hr,false,'source-only keeps receiver off');
+ await click(hr,'header receiver on');await switchState(hr,true,'header receiver on saved');await switchState(hs,true,'receiver preserves source permission');
+ // The virtual panel lives in the public native sidebar panel list, not a
+ // patched workspace tree. Native panel More is permitted when unpinned.
+ const panelButton=buttons('button',`e=>e.getAttribute('aria-label')==='小紫监听'`);
+ if(!await evaluate('Boolean('+panelButton+')')){
+  await click(buttons('nav button[aria-haspopup="menu"]',`e=>/^(更多|More)$/i.test(e.getAttribute('aria-label')??'')`),'native sidebar panel More');
+  await click(buttons('[role="menuitem"],button',`e=>e.textContent.includes('小紫监听')&&(e.getAttribute('role')==='menuitem'||e.closest('[role="menu"]'))`),'native listening panel menu entry');
+ }else await click(panelButton,'native listening panel');
+ const list='document.querySelector(".vox-listener-page")';
+ await find(list+'?.innerText.includes('+JSON.stringify(proof.sessionId)+')','listener panel contains authorized original session');
+ await find(list+'?.innerText.includes("合成监听测试普通会话")','listener panel shows native title');
+ await click(exact('.vox-listener-page button','修改分区名称'),'rename virtual listening panel');
+ const renameInput='document.getElementById("vox-listener-name")';
+ await click(renameInput,'rename input');await key('keyDown','a','KeyA',2,65);await key('keyUp','a','KeyA',2,65);await cdp('Input.insertText',{text:'合成监听分区'});
+ await click(exact('.vox-listener-page button','保存名称'),'save virtual panel name');
+ await find(list+'?.querySelector("h1")?.textContent==="合成监听分区"','durable virtual panel name shown');
+ const panelDetails=list+'?.querySelector("details")';
+ await click(panelDetails+'?.querySelector("summary")','collapse virtual section');await find(panelDetails+'?.open===false','virtual section collapsed');
+ await click(panelDetails+'?.querySelector("summary")','expand virtual section');
+ const listeningRow=`Array.from(document.querySelectorAll('.vox-listener-row')).find(e=>e.innerText.includes(${JSON.stringify(proof.sessionId)}))`;
+ await click(listeningRow+'?.querySelector("button")','open original native conversation from virtual panel');
+ await switchState(hs,true,'native conversation reopened source');await switchState(hr,true,'native conversation reopened receiver');
+ await find(nativeRow+'?.getAttribute("aria-selected")==="true"','original workspace membership and native selection unchanged');
+ await reopenSettings();
+ const grantRow=`Array.from(document.querySelectorAll('#vox-memory-history-drawer .vox-memory-item')).find(e=>e.innerText.includes(${JSON.stringify(proof.sessionId)}))`;
+ await find(grantRow,'same source grant displayed in settings');
+ await click(`Array.from((${grantRow})?.querySelectorAll('button')??[]).find(e=>e.textContent.trim()==='撤销授权')`,'revoke history from settings');
+ await find('!('+grantRow+')','revoked source leaves settings list');
+ await closeSettings();await switchState(hs,false,'settings revoke reflected in header');await switchState(hr,true,'settings revoke leaves receiver independent');
+ await click(hr,'header receiver off');await switchState(hr,false,'header receiver off saved');
+ // Native New Session operation retains the selected Workspace; its blank
+ // Session hero provides the other supported public extension seat.
+ const newSession=buttons('button',`e=>/^(新建会话|新会话|New session|New chat)$/i.test(e.getAttribute('aria-label')??'')`);
+ await click(newSession,'native New Session');
+ const bs=sourceFor('hero'),br=receiverFor('hero');
+ await switchState(bs,false,'blank native session hero source default off');await switchState(br,false,'blank native session hero receiver default off');
+ await click(bs,'hero source on');await switchState(bs,true,'hero source saved');await switchState(br,false,'hero source-only preserves receiver off');
+ await click(bs,'hero source off');await switchState(bs,false,'hero source revocation saved');
+ console.log(JSON.stringify({passed:true,actualRC5WebSettings:true,realBrowser:'isolated headless Edge',twoRecords:true,wide,narrow,actualOwnerRpcRevisionHistory:true,historyAndRecordsDrawers:true,headerAndHeroControls:true,independentPermissions:true,sameSettingsGrant:true,virtualPanelRenameCollapseOpen:true,nativeWorkspaceMembershipPreserved:true}));
 }catch(error){
  primaryFailure=Error(scrub(error.stack??error)+'\nIsolated host log: '+scrub(hostLogs));
  console.error(primaryFailure.message);

@@ -104,3 +104,86 @@ test('a non-owner cannot mutate even with a valid candidate id', async () => {
   assert.equal(denied.ok, false);
   assert.equal((await engine.listCandidates()).find((item) => item.id === candidate.id).state, 'pending');
 });
+
+test('owner-only session controls validate each independently and old grants share the same callback',async()=>{
+  const {engine}=await setup(),calls=[];
+  const workspace=workspaceScope('A 组');
+  await engine.bindSession('bound-x',workspace,{source:'user'});
+  const handle=createMemoryAdmin({
+    engine,
+    sessionControls:(id,s)=>{calls.push(['controls',id,s]);return{sessionId:id,exists:true}},
+    listListeners:s=>{calls.push(['listeners',s]);return{items:[],name:'合成监听'}},
+    setSource:(id,scope,enabled,s)=>{calls.push(['source',id,scope,enabled,s]);return{enabled}},
+    setReceiver:(id,enabled,scope,s)=>{calls.push(['receiver',id,enabled,scope,s]);return{enabled}},
+    renameListeners:name=>{calls.push(['rename',name]);return{name}},
+  });
+  const actions=[
+    {type:'set-source',sessionId:'session-a',scope:workspace,enabled:true},
+    {type:'set-receiver',sessionId:'session-a',enabled:false},
+    {type:'rename-listeners',name:'合成名称'},
+    {type:'grant-history',sourceId:'session-a',scope:workspace},
+    {type:'revoke-history',sourceId:'session-a',scope:workspace},
+  ];
+  for(const payload of actions)assert.equal((await handle('action',payload,signal,operator)).error.code,'FORBIDDEN');
+  for(const endpoint of ['session-controls','list-listeners'])assert.equal((await handle(endpoint,{sessionId:'session-a'},signal,operator)).error.code,'FORBIDDEN');
+  const cancelled=AbortSignal.abort();
+  assert.equal((await handle('action',actions[0],cancelled,owner)).error.code,'ABORTED');
+  for(const payload of [
+    {...actions[0],scope:undefined},{...actions[0],scope:'workspace:%ZZ'},
+    {...actions[0],scope:'workspace:'},{...actions[0],scope:'workspace:%00'},
+    {...actions[0],enabled:'true'},{...actions[0],sessionId:'s/1'},
+    {...actions[1],scope:null},{...actions[1],enabled:1},{...actions[1],sessionId:''},
+    {...actions[2],name:'\nname'},{...actions[2],name:'  '},{...actions[2],name:'X'.repeat(81)},
+  ])assert.equal((await handle('action',payload,signal,owner)).ok,false,JSON.stringify(payload));
+  assert.equal((await handle('session-controls',{sessionId:'s/1'},signal,owner)).error.code,'INVALID_INPUT');
+  assert.deepEqual(calls,[]);
+  assert.equal((await handle('session-controls',{sessionId:'session-a'},signal,owner)).value.exists,true);
+  assert.equal((await handle('list-listeners',null,signal,owner)).value.name,'合成监听');
+  for(const payload of actions)assert.equal((await handle('action',payload,signal,owner)).ok,true);
+  assert.deepEqual(calls,[
+    ['controls','session-a',signal],['listeners',signal],
+    ['source','session-a',workspace,true,signal],['receiver','session-a',false,undefined,signal],
+    ['rename','合成名称'],['source','session-a',workspace,true,signal],['source','session-a',workspace,false,signal],
+  ]);
+  // The new controls are explicit; choosing a scope need not create a memory
+  // or bind a native Session, and enabling source never enables receiver.
+  assert.deepEqual(await engine.list(),[]);
+  assert.deepEqual((await engine.listBindings()).map(b=>b.sessionId),['bound-x']);
+});
+
+test('owner state merges metadata-derived defaults and legacy grants without resurrecting a revoked source',async()=>{
+  const {engine}=await setup(),workspace=workspaceScope('A'),newWorkspace=workspaceScope('B');
+  const old={scope:workspace,sourceId:'old',workspace:'A',cwd:'/fixture',grantedAt:1};
+  const revoked={scope:'personal',sourceId:'revoked',workspace:null,cwd:'/fixture',grantedAt:2,mode:'manual',enabled:true,grantVersion:'old'};
+  const tombstone={...revoked,enabled:false,grantVersion:'new'};
+  const implicit={scope:newWorkspace,sourceId:'xiaozi',workspace:'B',cwd:'/fixture-b',grantedAt:3,mode:'default',enabled:true};
+  const stale={...old,sourceId:'stale',grantedAt:4};
+  let stored=[old,revoked,stale],all=stored,reads=0;
+  const historyAccess={list:()=>stored,all:()=>all};
+  const organizer={target:()=>null,status:()=>({active:false})};
+  const sessionCatalog={describe:(_bindings,gs)=>({grantAvailability:gs.map(g=>({scope:g.scope,sourceId:g.sourceId}))})};
+  const handle=createMemoryAdmin({engine,historyAccess,organizer,sessionCatalog,effectiveGrants:async()=>{
+    reads++;
+    // Simulate a stale list response after another authenticated request disabled the source.
+    stored=[old,stale];all=[old,stale,tombstone];
+    return [old,revoked,implicit];
+  }});
+  assert.equal((await handle('organization-status',{scope:workspace},signal,owner)).ok,true);
+  assert.equal(reads,0,'polling organization must not enumerate Session metadata');
+  assert.equal((await handle('state',null,signal,operator)).error.code,'FORBIDDEN');
+  assert.equal(reads,0);
+  const state=await handle('state',null,signal,owner);
+  assert.equal(state.ok,true);
+  assert.equal(reads,1);
+  assert.equal(state.value.schemaVersion,4);
+  assert.equal(state.value.grantsMetadataUnavailable,false);
+  assert.deepEqual(state.value.grants,[old,stale,implicit]);
+  assert.deepEqual(state.value.grantAvailability.map(g=>[g.sourceId,g.effective]),[['old',true],['stale',false],['xiaozi',true]]);
+  assert.match(state.value.grantAvailability[1].reason,/核查/u);
+  assert.ok(state.value.scopes.includes(workspace));
+  assert.ok(state.value.scopes.includes(newWorkspace));
+  const fallback=createMemoryAdmin({engine,historyAccess,effectiveGrants:async()=>{throw Error('no metadata')}});
+  const safe=await fallback('state',null,signal,owner);
+  assert.equal(safe.ok,true);assert.equal(safe.value.grantsMetadataUnavailable,true);
+  assert.deepEqual(safe.value.grants,[old,stale]);
+});

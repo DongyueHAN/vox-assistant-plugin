@@ -74,8 +74,8 @@ const receiptSchema=z.object({requestId:z.string().min(12).max(64),run:runSchema
 
 export const memoryDomainSpec = {
   name: 'vox_memory',
-  version: 3,
-  compatibleVersions: [1,2],
+  version: 4,
+  compatibleVersions: [1,2,3],
   layout: 'per-record',
   tables: {
     records: {valueSchema: memoryRecordSchema},
@@ -84,7 +84,9 @@ export const memoryDomainSpec = {
     writes: {valueSchema: memoryWriteSchema},
     bindings: {valueSchema: memoryBindingSchema},
     runs: {valueSchema:z.union([runSchema,legacyRunSchema])},
-    grants: {valueSchema: z.object({scope:z.string(), sourceId:z.string(), workspace:z.string().nullable(), cwd:z.string().nullable(), grantedAt:timestamp}).strict()},
+    grants: {valueSchema: z.object({scope:z.string(), sourceId:z.string(), workspace:z.string().nullable(), cwd:z.string().nullable(), grantedAt:timestamp,enabled:z.boolean().optional(),mode:z.enum(['manual','default']).optional(),grantVersion:z.string().min(1).optional()}).strict()},
+    receivers: {valueSchema:z.object({enabled:z.boolean(),scope:z.string().min(1),epoch:z.string().min(1),fromSeq:z.number().int().nonnegative(),everEnabled:z.boolean(),changedAt:timestamp}).strict()},
+    listenerprefs: {valueSchema:z.object({name:z.string().min(1).max(80)}).strict()},
     maintenance: {valueSchema: z.object({scope:z.string(), rows:z.array(z.object({table:z.enum(['records','revisions']), key:z.string(), value:memoryRecordSchema}).strict()),receipt:receiptSchema.optional()}).strict()},
     forgotten: {valueSchema:z.object({deletedAt:timestamp}).strict()},
   },

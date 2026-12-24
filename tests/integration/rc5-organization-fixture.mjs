@@ -77,7 +77,11 @@ export function apply(ctx){
  });
  async function run(){
   if(phase==='seed-v2'){
-   const {runs,maintenance,...rest}=memoryDomainSpec.tables,legacySpec={...memoryDomainSpec,version:2,compatibleVersions:[1],tables:{...rest,runs:{valueSchema:runs.valueSchema.options[1]},maintenance:{valueSchema:maintenance.valueSchema.omit({receipt:true})}}};
+   const {runs,maintenance,grants,receivers,listenerprefs,...rest}=memoryDomainSpec.tables;
+   // Actual v2 domain: no independent receiver/preferences tables and only
+   // the original five fields on history grants (no v4 mode or enable flag).
+   const oldGrant=grants.valueSchema.pick({scope:true,sourceId:true,workspace:true,cwd:true,grantedAt:true}).strict();
+   const legacySpec={...memoryDomainSpec,version:2,compatibleVersions:[1],tables:{...rest,grants:{valueSchema:oldGrant},runs:{valueSchema:runs.valueSchema.options[1]},maintenance:{valueSchema:maintenance.valueSchema.omit({receipt:true})}}};
    const domain=await ctx.storageDomain.open(legacySpec);const legacy=randomUUID();
    await domain.table('runs').put(legacy,{scope,startedAt:1});await domain.close();
    writeFileSync(metadata,JSON.stringify({legacy}));
