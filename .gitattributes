@@ -1,3 +1,7 @@
 # Preserve exact bytes of audited renderer source inputs across checkouts.
 *.jsfrag -text
 **/work-intent.mjs -text
+
+# Preserve the frozen LF form of the history matcher and DSH retrieval.
+/packages/dsh-memory/src/core/search.js text eol=lf
+/packages/dsh-memory/src/dsh/recall.js text eol=lf

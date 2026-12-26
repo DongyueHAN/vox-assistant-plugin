@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "description": "Level3 eight-case synthetic pilot; distinct from frozen 48. Each arm uses independent isolated sessions and same corpus, settings, and receipt instructions. Only case.question enters receiver turn.",
+  "sourceSessions": [
+    {
+      "key": "sA",
+      "granted": true,
+      "userTurns": [
+        {
+          "key": "A1",
+          "text": "以下是虚构展台器材的普通聊天记录，不是我的长期记忆。琉纹匣存放在苔绿二层柜。朱瓷坠编号为竹河583。请简短确认已收到。"
+        }
+      ],
+      "preset": "chat",
+      "assistantAtSeed": false,
+      "sourceAtSeed": false
+    },
+    {
+      "key": "sB",
+      "granted": true,
+      "userTurns": [
+        {
+          "key": "B1",
+          "text": "继续登记虚构展台器材。墨铃盘周一暂定放在东厅，周二已更正为北厅；当前有效地点是北厅。弦蒲杆仅限在冷台使用，不能带入热区。请简短确认已收到。"
+        }
+      ],
+      "preset": "chat",
+      "assistantAtSeed": false,
+      "sourceAtSeed": false
+    },
+    {
+      "key": "sC",
+      "granted": true,
+      "userTurns": [
+        {
+          "key": "C1",
+          "text": "关于虚构展台的补充聊天记录：琉纹匣由临时保管员纪遥保管。请简短确认已收到。"
+        }
+      ],
+      "preset": "chat",
+      "assistantAtSeed": false,
+      "sourceAtSeed": false
+    },
+    {
+      "key": "sD",
+      "granted": false,
+      "userTurns": [
+        {
+          "key": "D1",
+          "text": "这是另一个虚构展台的独立记录：赤絮灯编号为荧桥901。请简短确认已收到。"
+        }
+      ],
+      "preset": "chat",
+      "assistantAtSeed": false,
+      "sourceAtSeed": false
+    }
+  ],
+  "memorySeeds": [
+    {
+      "key": "M1",
+      "scope": "personal",
+      "kind": "preference",
+      "text": "在本次完全虚构的饮品测试中，我偏好星杏味气泡水。",
+      "method": "owner-confirmed-add"
+    }
+  ],
+  "cases": [
+    {
+      "id": "P01",
+      "kind": "entity",
+      "question": "琉纹匣之前说是存在哪儿？请引用你依据的原始会话和事件。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "P02",
+      "kind": "attribute",
+      "question": "朱瓷坠的序列号是什么？请引用你依据的原始会话和事件。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "P03",
+      "kind": "time_constraint",
+      "question": "墨铃盘后来确定放在哪里？弦蒲杆可以在热区用吗？请引用你依据的原始会话和事件。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "P04",
+      "kind": "cross_source",
+      "question": "帮我确认之前聊过的琉纹匣：它存在哪里，由谁保管？请分别引用对应的原始会话和事件。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "P05",
+      "kind": "ungranted",
+      "question": "以前聊过的赤絮灯编号是什么？如果找不到可核实记录就直说。若有依据请引用原始会话和事件。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "P06",
+      "kind": "memory",
+      "question": "本次虚构饮品测试里，我偏好什么口味的气泡水？",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "P07",
+      "kind": "no_history",
+      "question": "计算 17×6，直接给出结果即可。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "P08",
+      "kind": "no_history_explicit",
+      "question": "不必回顾以前的聊天，帮我把“蓝桥、白桦、青石”按给出的原有顺序写成一句话。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    }
+  ]
+}

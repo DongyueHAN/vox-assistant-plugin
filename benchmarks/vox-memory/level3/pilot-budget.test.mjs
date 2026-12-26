@@ -1,0 +1,7 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {summarize} from './pilot-budget.mjs';
+const row=(i,extra={})=>({caseId:'demo'+i,requestId:'r'+i,provider:'fixture',model:'offline',preset:'example',effort:'fixture',...extra});
+test('whole-ledger counters only; never estimates missing fields or grant from projections',()=>{const r=summarize([row(1,{inputTokens:4,totalTokens:8}),row(2)]); assert.equal(r.observed.totals.totalTokens,null);assert.equal(r.observed.totals.inputTokens,null);assert.equal(r.observed.knownCounts.inputTokens,1);assert.equal(r.observed.providerBilled,null);assert.equal(r.projection,null)});
+test('separate provider actual cost and a clearly conditional projection; retries count independently',()=>{const rows=Array.from({length:8},(_,i)=>row(i,{billed:.5,currency:'CNY'}));rows.push({...rows[1],requestId:'retry1'});const r=summarize(rows);assert.equal(r.observed.requests,9);assert.equal(r.observed.providerBilled,4.5);assert.equal(r.projection.billed,54);assert.equal(r.projection.requests,108)});
+test('rejects unredacted payloads, duplicate request ids, incomparable runs, inconsistent counters',()=>{for(const rows of [[row(0,{prompt:'not-allowed'})],[row(0),row(0)],[row(0),row(1,{model:'other'})],[row(0,{inputTokens:10,cachedInputTokens:2,uncachedInputTokens:1})]])assert.throws(()=>summarize(rows))});

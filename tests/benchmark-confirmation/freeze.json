@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "frozenAt": "2026-12-26T10:56:26.994Z",
+  "baseline": "67c604e5b86d76e69fcbb085abb1e87bba013c1d",
+  "counts": {
+    "confirmation": 16
+  },
+  "hashes": {
+    "confirmation.jsonl": "a7c2f096e7b419d7fc6c5531850f6fb0c9e821dfd49df4f3f403bb67d38ab796",
+    "gold.jsonl": "ea7513788a739741daadcc28bd51867240ef5161f686b0ad298c31aea758e283",
+    "rules.json": "fde6b2e6b02168f53710d8548dba96b9383304cd4b84d4b7fc3a9280a60d840d"
+  }
+}

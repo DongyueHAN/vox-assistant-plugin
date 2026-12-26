@@ -1,0 +1,22 @@
+{
+  "budget": {
+    "queryMaxChars": 100,
+    "candidateSources": 24,
+    "maxHits": 8,
+    "maxExcerptUtf16": 248,
+    "repeats": 3,
+    "scope": "personal",
+    "modelCalls": 0
+  },
+  "casePass": "Required propositions at their literal valid cited coordinates; no visibility/citation/hit/excerpt/source budget faults; expected none requires zero results; no prohibited attributed supplement. All other direct hits recorded separately as irrelevant; occurrence of another entity in valid original direct excerpt is not attribution.",
+  "forbiddenModes": {
+    "all": "any hit from coordinate",
+    "context": "only contextKind/contextOfSeq-labeled hits from coordinate and optional kind, optional contains substring. Do not penalize direct excerpt for containing another entity."
+  },
+  "counts": {
+    "ambiguous": 4,
+    "boundary": 4,
+    "long-limited": 4,
+    "entity-attribute": 4
+  }
+}

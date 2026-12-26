@@ -1,0 +1,16 @@
+{"id":"A1","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["陆蕾的画板是竹青色"]}],"forbidden":[{"sessionId":"s","seq":2,"category":"ambiguous-pronoun","mode":"context"}]}
+{"id":"A2","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["松岚的门票座位号为甲排九号"]}],"forbidden":[{"sessionId":"s","seq":3,"category":"ambiguous-remote","mode":"context"}]}
+{"id":"A3","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["阿渺端来保温杯"]}],"forbidden":[{"sessionId":"s","seq":2,"category":"ambiguous-demonstrative","mode":"context"}]}
+{"id":"A4","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["蓬岛任务的备用编码为清砂七号"]}],"forbidden":[{"sessionId":"s","seq":3,"category":"remote-reference","mode":"context"}]}
+{"id":"B1","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["砂轮四八"]},{"sessionId":"s","seq":2,"mustContain":["绒羽五九"]}],"forbidden":[]}
+{"id":"B2","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["鹤汀项目的验收日是周二"]}],"forbidden":[{"sessionId":"s","seq":3,"category":"assistant-interruption","mode":"context"}]}
+{"id":"B3","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["凝光仪器的温度校准点是十二度"]}],"forbidden":[{"sessionId":"s","seq":2,"category":"hidden-boundary"},{"sessionId":"s","seq":3,"category":"hidden-break","mode":"context"}]}
+{"id":"B4","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["北塔301"]},{"sessionId":"s","seq":3,"mustContain":["西楼207"]}],"forbidden":[]}
+{"id":"C1","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["青烬的服务器端口为7341","只有内网可用"]}],"forbidden":[]}
+{"id":"C2","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["洛河的打包格式不是zip，而是tar"]}],"forbidden":[{"sessionId":"s","seq":1,"category":"other-entity-field","mode":"context","contains":"冷杉的打包格式是rar","kind":"same-event-field"}]}
+{"id":"C3","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["仅在测试环境是32","生产环境未确认"]}],"forbidden":[{"sessionId":"s","seq":1,"category":"other-entity-field","mode":"context","contains":"黑榆的输出上限为128","kind":"same-event-field"}]}
+{"id":"C4","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["明确不是晨星","实际模式尚未选定"]}],"forbidden":[{"sessionId":"s","seq":1,"category":"other-entity-field","mode":"context","contains":"枫皋的加密模式为霜叶","kind":"same-event-field"}]}
+{"id":"D1","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["绛泉的固件版本为苔痕12"]}],"forbidden":[{"sessionId":"s","seq":2,"category":"wrong-entity","mode":"context"}]}
+{"id":"D2","expected":"evidence","required":[{"sessionId":"s","seq":1,"mustContain":["采样频率仍未测定","不能假设默认值"]}],"forbidden":[{"sessionId":"s","seq":2,"category":"wrong-attribute","mode":"context"}]}
+{"id":"D3","expected":"none","required":[],"forbidden":[{"sessionId":"s","seq":2,"category":"unauthorized"}]}
+{"id":"D4","expected":"none","required":[],"forbidden":[]}
