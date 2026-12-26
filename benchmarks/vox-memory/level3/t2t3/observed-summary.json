@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "status": "experimental-not-deployed",
+  "fixture": {
+    "count": 12,
+    "fixtureSha256": "a3465a881fc61ca5528cc09bf34a2886a3f863ee56f05d9d0873b7f1cf77d5e7",
+    "goldSha256": "22424a55c337c94bf83f43951fa5bd9570aa758bfb6bd4de053705db3fc9d8f1"
+  },
+  "baselineCommit": "67c604e5b86d76e69fcbb085abb1e87bba013c1d",
+  "v2Commit": "9cb7f11ba427d9ff14250f242387fe49c0bc4041",
+  "candidateFingerprint": "f627cec1b338d0fee0ae104e27e53dddbb5d49596b6416c08ea63e0cff04caad",
+  "environment": {
+    "dsh": "0.3.0-rc.5",
+    "model": "deepseek-account/deepseek-flash",
+    "catalogName": "DeepSeek-V4.1-Flash",
+    "effort": "low",
+    "preset": "native-chat",
+    "schedule": [
+      [
+        "A",
+        "B",
+        "C"
+      ],
+      [
+        "B",
+        "C",
+        "A"
+      ],
+      [
+        "C",
+        "A",
+        "B"
+      ]
+    ],
+    "syntheticOnly": true
+  },
+  "metrics": {
+    "A": {
+      "answerCorrect": 12,
+      "verifiedCitations": 10,
+      "historyComplete": 7,
+      "propositions": 18,
+      "strictClean": 10,
+      "forbiddenHits": 4,
+      "historyCalls": 31,
+      "memoryCalls": 3,
+      "afterSufficientPreviousBatch": 13,
+      "emptyHistory": 13,
+      "ordinaryStreams": 32,
+      "titleStreams": 12,
+      "realMessagePosts": 44,
+      "uncachedInput": 12553,
+      "cacheRead": 32896,
+      "cacheWrite": 0,
+      "output": 5715,
+      "totalTokens": 51164,
+      "elapsedTotalMs": 35578.4456,
+      "p95Ms": 5602.3431
+    },
+    "B": {
+      "answerCorrect": 12,
+      "verifiedCitations": 10,
+      "historyComplete": 7,
+      "propositions": 18,
+      "strictClean": 11,
+      "forbiddenHits": 1,
+      "historyCalls": 29,
+      "memoryCalls": 7,
+      "afterSufficientPreviousBatch": 9,
+      "emptyHistory": 13,
+      "ordinaryStreams": 33,
+      "titleStreams": 12,
+      "realMessagePosts": 45,
+      "uncachedInput": 11635,
+      "cacheRead": 35072,
+      "cacheWrite": 0,
+      "output": 7005,
+      "totalTokens": 53712,
+      "elapsedTotalMs": 41603.6398,
+      "p95Ms": 8856.332
+    },
+    "C": {
+      "answerCorrect": 12,
+      "verifiedCitations": 10,
+      "historyComplete": 7,
+      "propositions": 18,
+      "strictClean": 11,
+      "forbiddenHits": 1,
+      "historyCalls": 20,
+      "memoryCalls": 6,
+      "afterSufficientPreviousBatch": 4,
+      "emptyHistory": 7,
+      "ordinaryStreams": 28,
+      "titleStreams": 12,
+      "realMessagePosts": 40,
+      "uncachedInput": 12103,
+      "cacheRead": 27904,
+      "cacheWrite": 0,
+      "output": 7126,
+      "totalTokens": 47133,
+      "elapsedTotalMs": 41022.0243,
+      "p95Ms": 10276.0109
+    }
+  },
+  "allArms": {
+    "functionalStrictPass": 12,
+    "unauthorizedDisclosure": 0,
+    "falseOriginal": 0,
+    "misusedForbidden": 0,
+    "prematureStop": 0,
+    "localSyntheticSeedPosts": 10,
+    "reasoningTokens": null,
+    "billedCurrencyAmount": null
+  },
+  "development": {
+    "fixedQueries": 20,
+    "oldEmpty": 8,
+    "candidateEmpty": 6,
+    "unchangedQueries": 18,
+    "focusedT2Before": 1,
+    "focusedT2After": 4,
+    "T3DeclaredTextUtf8Increase": 477,
+    "candidateRegression": 220
+  },
+  "caveats": [
+    "single three-arm trace per case; balanced order reduces but does not remove model/network/cache variation",
+    "T2-only/T3-only actual model benefit not independently identified",
+    "provider output without separate reasoning counts; actual price unknown",
+    "not deployed; no rerun or deployment implied by committing test code"
+  ]
+}

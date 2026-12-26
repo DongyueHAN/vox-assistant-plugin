@@ -82,8 +82,15 @@ const literal=v=>String(v).normalize('NFKC').toLowerCase();
 // Closed attribute vocabulary exercised by the independent development set.
 // Unknown entity names, identifiers and values stay literal. A predicate can
 // substitute for an attribute only next to an independently matched entity.
+// Questions/forms observed in the synthetic real-model pilot. An "存在"
+// token by itself is not a location predicate; only the complete bounded
+// form with a single entity can use this extra vocabulary.
+const naturalLocationTerms=new Set(['存在 哪里','存在 哪儿','存在哪里','存在哪儿','存放在哪里','存放在哪儿','放置']);
+const naturalLocationPredicate=/^\s*(?:(?:现在|目前|此前|先前|之前|原来|曾经|已经|一直|仍然|暂时|不再|没有|并未|并不|尚未|未|没|已|被|就|周[一二三四五六日天]|暂定)\s*){0,4}(存放在|存放于|放在|收在|藏在|搁在|摆在|放进|收进|藏进|放到|留在|位于|置于|存于|移至|移到)/u;
+
 const attributes=new Map([
   ...['位置','存放位置','存放地点','放在哪里','放在哪儿','在哪里','在哪儿'].map(x=>[x,'location']),
+  ...[...naturalLocationTerms].map(x=>[x,'location']),
   ['数量','quantity'],['负责人','responsible'],['适用','applicable'],
 ]);
 const predicates={
@@ -95,13 +102,21 @@ const predicates={
 export function prepareHistoryMatch(input){
   const phrase=literal(input).trim().replace(/\s+/gu,' ');
   const framed=phrase.replace(/(?:之前|上次|先前|以前)(?:在会话中|在对话中)?(?:聊过|讨论过|提到过|提过|说过)|请(?:说明|给出|提供)(?:一下)?(?:原文)?依据|(?:请问|请告诉我|帮我查找|是什么|是多少号|是多少)/gu,' ');
-  const words=framed.replace(STOP_PHRASES_RE,' ').match(/[\p{Script=Han}]+|(?:(?!\p{Script=Han})[\p{L}\p{M}\p{N}_-])+/gu)??[];
+  const stripped=framed.replace(STOP_PHRASES_RE,' ');
+  const words=stripped.match(/[\p{Script=Han}]+|(?:(?!\p{Script=Han})[\p{L}\p{M}\p{N}_-])+/gu)??[];
+  // Only collapse a complete location question with one independent
+  // subject; do not drop a standalone "存在", a value or another entity.
+  if(words.length===3&&words[1]==='存在'&&['哪里','哪儿'].includes(words[2])&&
+    /存在\s+(?:哪里|哪儿)\s*[?？]?\s*$/u.test(stripped))words.splice(1,2,words[1]+' '+words[2]);
   // Split an explicit Chinese location question, not an arbitrary compound
   // ending in an attribute (e.g. an unknown "测试位置" identifier).
   const framedWords=words.flatMap(t=>{
-    const m=t.match(/^([\p{Script=Han}]{2,}?)(放在哪里|放在哪儿|在哪里|在哪儿)$/u);
+    const m=words.length===1
+      ?t.match(/^([\p{Script=Han}]{2,}?)(存放在哪里|存放在哪儿|存在哪里|存在哪儿|放在哪里|放在哪儿|在哪里|在哪儿)$/u)
+      :t.match(/^([\p{Script=Han}]{2,}?)(放在哪里|放在哪儿|在哪里|在哪儿)$/u);
     return m?[m[1],m[2]]:[t];
   });
+
   const terms=[...new Set(framedWords.filter(x=>!EN_STOP.has(x)))];
   const important=terms.filter(t=>!labels.has(t)), strict=important.length?important:terms;
   return {phrase,terms,strict,key:JSON.stringify([phrase,terms])};
@@ -114,12 +129,14 @@ function literalHistoryHits(plan,hay){
   for(const t of plan.terms){
     const group=attributes.get(t);
     if(!group||hits.some(h=>h.queryTerm===t))continue;
+    const natural=naturalLocationTerms.has(t);
+    if(natural&&(plan.terms.length!==2||plan.strict.length!==2||strictEntities.length!==1))continue;
     let found=null;
     // Probe at most 18 occurrences per literal anchor, as in compact cluster
     // matching. No arbitrary intervening nouns, clauses or separate messages.
     for(const entity of strictEntities){
       for(let at=entity.at,n=0;at>=0&&n<18;n++,at=hay.indexOf(entity.t,at+entity.t.length)){
-        const end=at+entity.t.length,m=hay.slice(end,end+32).match(predicates[group]);
+        const end=at+entity.t.length,m=hay.slice(end,end+32).match(natural?naturalLocationPredicate:predicates[group]);
         if(m){found={t:hay.slice(at,end+m[0].length),queryTerm:t,at};break}
         if(group==='responsible'){
           const before=hay.slice(Math.max(0,at-32),at),reverse=before.match(/(?:^|[，,。；;：:\s])由[\p{Script=Han}·]{1,12}(负责)$/u);
