@@ -15,8 +15,8 @@ const base=await realpath(tmpdir()),work=await mkdtemp(join(base,'vox-pet-browse
 try{
   await mkdir(profile);
   const html=await readFile(join(dist,'index.html'),'utf8');
-  await Promise.all(['style.css','renderer.js'].map(f=>copyFile(join(dist,f),join(work,f))));
-  await writeFile(join(work,'harness.js'),"window.test={calls:[]};window.xiaozi=Object.fromEntries(['view','art','listenPulse','painted','hit','down','move','up','scale','menu','settings','stop'].map(k=>[k,(a)=>{if(k==='view')test.draw=a;else test.calls.push(k)}]));");
+  await Promise.all(['style.css','renderer.js','fish-motion.js'].map(f=>copyFile(join(dist,f),join(work,f))));
+  await writeFile(join(work,'harness.js'),"window.test={calls:[]};window.xiaozi=Object.fromEntries(['view','art','fish','fishStatus','listenPulse','painted','hit','down','move','up','scale','menu','settings','stop'].map(k=>[k,(a)=>{if(k==='view')test.draw=a;else test.calls.push(k)}]));");
   await writeFile(join(work,'assert.js'),[
     "const s=document.querySelector('#state'),b=document.querySelector('#stop'),p=document.querySelector('#pet'),o=document.createElement('output'),tests=[];",
     "test.draw({state:'idle'});tests.push(s.textContent==='待命'&&b.hidden);",

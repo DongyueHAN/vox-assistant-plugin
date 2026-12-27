@@ -3,6 +3,7 @@ const {settings} = await import(runtime+'settings.mjs');
 const {registerDshModelHost} = await import(runtime+'dsh-route.mjs');
 const {createSafeVoiceJournal} = await import(runtime+'safe-journal.mjs');
 import {readStartup,readOriginalMedia} from './local-startup.js';
+import fishAssets from '../desktop-pet/fish-assets.cjs';
 import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {privateWorkIntent} from './voice-gate.js';
@@ -189,6 +190,8 @@ export function installVoiceHost(ctx, {bridge, env = process.env, turnMs,admitVo
   try { startup=readStartup(env); } catch { startup={invalid:true}; console.warn('[vox-companion] invalid local startup config; audio disabled'); }
   let media=null;
   try { media=readOriginalMedia(startup.renderAssets); } catch { console.warn('[vox-companion] local artwork/cues failed verification; using neutral UI'); }
+  const fishAppearance=process.platform==='win32'&&(startup.fishAssets||startup.fishAssetsInvalid)?
+    (startup.fishAssetsInvalid?{status:'invalid'}:fishAssets.preview(startup.fishAssets)):null;
   const options = createVoiceOptions(bridge, {env, turnMs, startup});
   const journal = createSafeVoiceJournal(ctx);
   let route;
@@ -197,7 +200,7 @@ export function installVoiceHost(ctx, {bridge, env = process.env, turnMs,admitVo
     route = registerDshModelHost(ctx.webServer, ctx.llm, {
       journal,
       ...(process.platform==='win32'?{admitVoice}:{}),
-      localMedia:()=>media?{...media,completionCue:startup.completionCue??'bell'}:null,
+      localMedia:()=>media||fishAppearance?{...media,completionCue:startup.completionCue??'bell',...(fishAppearance?{fishAppearance}:{})}:null,
       nativeReply: options.reply,
       voiceOptions: {createHistory: options.createHistory, validateNativeSession:options.validateNativeSession, turnMs: options.turnMs,...macOutput(startup)},
       mediaConfig: () => mediaConfig(env,startup),

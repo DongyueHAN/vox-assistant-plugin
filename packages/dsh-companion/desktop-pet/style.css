@@ -7,6 +7,7 @@ main{display:flex;flex-direction:column;justify-content:flex-end;align-items:cen
 .face{position:absolute;inset:52px 36px 40px;display:flex;align-items:flex-start;justify-content:space-between}
 .face i{width:6px;height:8px;background:#443653;border-radius:50%}
 .face b,#voice-mark b{position:absolute;top:15px;left:50%;width:13px;height:5px;border-radius:45% 45% 60% 60%;background:#704361;transform:translateX(-50%);transition:height .07s linear}
+#fish-canvas{position:absolute;left:0;bottom:2px;width:132px;height:132px;transform-origin:50% 80%;pointer-events:none}#fish-accent{position:absolute;right:0;top:16px;min-width:12px;font:bold 18px Georgia;color:#9bcaff;text-shadow:0 1px 2px #112b58;pointer-events:none;display:none}.fish-active #pet{width:132px}.fish-active #fish-accent{display:block}.fish-active .face,.fish-active .shard{display:none}.fish-active .shadow{background:radial-gradient(ellipse,#183d7045,transparent 74%)}
 #portrait{position:absolute;left:1px;bottom:8px;width:120px;height:116px;object-fit:contain;pointer-events:none}
 .has-art .face,.has-art .shard{display:none}#voice-mark{display:none}.has-art[data-speaking="true"] #voice-mark{position:absolute;right:10px;bottom:9px;display:block;border:1px solid #f7ecff99;background:#e0c9ef;border-radius:50%;width:25px;height:22px}
 #voice-mark b{top:4px;width:12px}.mouth-1 .face b,.mouth-1 #voice-mark b{height:6px}.mouth-2 .face b,.mouth-2 #voice-mark b{height:9px}.mouth-3 .face b,.mouth-3 #voice-mark b{height:13px}

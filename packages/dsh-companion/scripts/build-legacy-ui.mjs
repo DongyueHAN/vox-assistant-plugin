@@ -66,7 +66,7 @@ for (const name of ['40-workbench-and-chat-ui.jsfrag','50-dsh-request-transport.
       + "  if(win.top===win&&win.isSecureContext&&['http:','https:'].includes(location.protocol)&&['127.0.0.1','localhost','[::1]'].includes(location.hostname)){\n"
       + "    return path=>{if("+(platform==='windows'?"!['/dsh-purple-live/v1/call','/dsh-purple-live/v1/pet-control'].includes(path)":"path!=='/dsh-purple-live/v1/call'")+")throw Error('Unexpected voice route');const url=new URL(path,location.origin);url.protocol=location.protocol==='https:'?'wss:':'ws:';return new win.WebSocket(url.href);};\n"
       + "  }");
-    fragment=adaptCompletionSummary(addLocalMediaAdapter(fragment));
+    fragment=adaptCompletionSummary(addLocalMediaAdapter(fragment,platform==='windows'));
     fragment = fragment.replace("id: 'dsh-purple-companion-p1a'", "id: '@vox/dsh-companion'");
   }
   bundle += fragment + '\n';

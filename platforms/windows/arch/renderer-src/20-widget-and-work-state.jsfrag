@@ -291,7 +291,7 @@ function mount({container=document.body,openWebSocket=hostSocket,avatarOptions, 
    };
  }
  liveVoice?.native?.attach({live,host:voiceBox,widget:shell,open:()=>show(true),close:()=>show(false),mouth:value=>avatar?.setMouth(value),setSkin:next=>wear(next),setSound:value=>reminders?.setSound(value),setPress:value=>reminders?.setPress(value)});
- return {dispose,shell,connectReminders,open:()=>show(true),snapshot:gate.snapshot,voice:()=>live?.snapshot(),
+ return {dispose,shell,connectReminders,nativeAppearance:value=>liveVoice?.native?.onAppearance?.(value),open:()=>show(true),snapshot:gate.snapshot,voice:()=>live?.snapshot(),
    useVoicePortal,voiceRouteChanged:next=>live?.routeChanged(next),voiceCatalogue:(provider,models)=>live?.catalogueReady(provider,models)}
 }
 g.VoxPurpleWidget={mount,hostSocket};

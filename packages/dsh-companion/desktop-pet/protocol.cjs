@@ -4,18 +4,18 @@
 const actions=Object.freeze(['open-settings','open-session','start-voice','stop-voice','interrupt']);
 const states=new Set(['offline','idle','starting','standby','rearming','listening','thinking',
   'speaking','recovering','ducking','interrupted','paused','error','review','stopping','sleep',
-  'modelWait','modelReady','processing','wake','ready','stopped']);
+  'modelWait','modelReady','processing','wake','ready','stopped','warming','mic','capture','awoken','cue','off']);
 const level=n=>typeof n==='number'&&Number.isFinite(n)?Math.min(1,Math.max(0,n)):0;
 function snapshot(obj={}) {
   const v=obj&&typeof obj==='object'?obj:{};
   if(v.connected===false)return snapshot({state:'offline'});
   const active=v.active===true||(v.connected===true&&(v.mode==='manual'||v.mode==='wake'));
-  const out={state:states.has(v.state)?v.state:states.has(v.phase)?v.phase:v.phase==='off'?'idle':'offline',active,
+  const out={state:v.error==='voice-error'&&!active?'error':states.has(v.state)?v.state:states.has(v.phase)?v.phase:v.phase==='off'?'idle':'offline',active,
     micActive:v.micActive===true,inputLevel:level(v.inputLevel??v.inputVolume),outputLevel:level(v.outputLevel??v.outputVolume),
     userSpeaking:v.userSpeaking===true,assistantSpeaking:v.assistantSpeaking===true,
     paused:v.paused===true,thinking:v.thinking===true,wakeEnabled:v.wakeEnabled===true||(v.connected===true&&v.mode==='wake'),
     };
-  if(v.petSkin==='classic'||v.petSkin==='blob')out.petSkin=v.petSkin;
+  if(['classic','blob','fish'].includes(v.petSkin))out.petSkin=v.petSkin;
   if(v.petCaptionEnabled===true&&active&&typeof v.caption==='string'){
     const caption=Array.from(v.caption.slice(0,384).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu,' ').replace(/\s+/gu,' ').trim()).slice(0,60).join('');
     if(caption)out.caption=caption;

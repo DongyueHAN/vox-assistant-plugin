@@ -152,7 +152,7 @@ test('private pipe is single-use, authenticated on two independent values; unsup
 });
 
 test('standalone presentation skin is bounded and missing art cannot report a successful decoded portrait',async()=>{
- for(const [skin,expected]of [['classic','classic'],['blob','blob'],['file:///private.png',undefined],['fish',undefined]])
+ for(const [skin,expected]of [['classic','classic'],['blob','blob'],['file:///private.png',undefined],['fish','fish'],['other',undefined]])
   assert.equal(protocol.snapshot({state:'idle',petSkin:skin}).petSkin,expected);
  const reports=[],f=fixture({onArt:s=>reports.push(s)}),starting=f.pet.start();await tick();
  const p=f.launched[0];p.send({t:'ready'});await starting;

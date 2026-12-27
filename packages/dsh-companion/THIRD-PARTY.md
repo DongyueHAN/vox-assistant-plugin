@@ -13,3 +13,8 @@ This package contains project source (GPL-3.0-only, see LICENSE) and vendored ws
 - Zipformer WeNetSpeech 唤醒：保留 [模型上游 Apache 2.0 通知](https://www.modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01)。默认词由项目源码独立提供，不是录音或设备配置。
 - Silero VAD：按 [固定上游版本](https://github.com/snakers4/silero-vad/tree/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01) 和其 MIT 许可。CMUdict 从 [原项目固定版本](https://github.com/cmusphinx/cmudict/tree/74790861f652b15e4ac49015a90074ad62a27690) 获取，保留 LICENSE。
 - 参考音、匹配文本和调音配置仅从[项目已授权的固定提交](https://github.com/DongyueHAN/vox-assistant-plugin/tree/8c4d0430e0e0e067e45133a95dba69650ae02005/assets/macos-voice) 获取。公开构建使用新绘制中性图，原头像和三段唤醒提示音不进此树。
+
+
+## Optional local fish atlas
+
+Author: YunYueSama · Original repository: https://github.com/YunYueSama/codex-deepseek-pet. Reviewed derivative collection and pose specification: DongyueHAN/VoxDesk, commit 252a013daff1ec1ebe10f75379a86871592c12df, assets/whale and fish-edition/beta1-build5.patch. The optional resource set is not redistributed with this package. The fixed manifest requires both original author license files and exact hashes for the five atlas sheets. The author’s custom attribution license covers authorized added contributions only; community reference works, character rights, third-party trademarks and other rights remain separate. This independent adaptation uses original atlas frame indices for local visual behavior; it is not an official DeepSeek character or endorsement. See desktop-pet/README.md for the optional local directory and scope.

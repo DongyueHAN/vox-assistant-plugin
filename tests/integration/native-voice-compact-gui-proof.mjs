@@ -116,6 +116,13 @@ try{
  // Real native settings page, global wake preference does not start capture.
  await outside();await until(async()=>!(await shellOpen()),'collapse before settings');await openSettings();
  assert.equal(await evaluate('document.querySelector("[data-shortcut-modal=settings]").innerText.includes("本机唤醒待命")'),true);
+ const offCard=id=>'document.querySelector("[data-shortcut-modal=settings] button[data-vox-pet-skin='+id+']")';
+ assert.equal(await evaluate('document.querySelectorAll("[data-shortcut-modal=settings] [role=radiogroup][aria-label=独立桌宠皮肤] button").length'),3);
+ if(process.env.VOX_GUI_REQUIRE_FISH==='1')await until(()=>evaluate(offCard('fish')+'.querySelector("img")?.naturalWidth===1024'),'local fish preview available before independent launch');
+ await click(offCard('fish'),'choose fish preference without launching');assert.equal((await state()).mic,false);
+ await click(offCard('classic'),'restore classic before launch');assert.equal((await state()).mic,false);
+ summary.checks.push('three settings preview cards; preference never starts microphone or launches a pet');
+
  const wake='document.querySelector("[data-shortcut-modal=settings] input[aria-label=本机唤醒待命]")';
  assert.equal(await evaluate(wake+'.checked'),false);await click(wake,'enable global wake preference');assert.equal(await evaluate(wake+'.checked'),true);assert.equal((await state()).mic,false);
  assert.equal(await evaluate('localStorage.getItem("voxPurple.native.wake")'), 'on');
@@ -156,24 +163,18 @@ try{
    await click(control('primary'),'pet native voice consent');await click(control('confirm'),'pet-linked virtual microphone');
    await until(async()=>Boolean((await state())?.mic),'pet linked fake mic',70000);
    await outside();await until(async()=>!(await shellOpen()),'collapse without mic loss');await openSettings();
-   const skin='document.querySelector("[data-shortcut-modal=settings] select[aria-label=独立桌宠皮肤]")';
-   if(process.env.VOX_GUI_STARTUP_CONFIG){
-     await until(()=>evaluate('document.querySelector("[data-shortcut-modal=settings]").innerText.includes("经典小紫立绘已通过校验且窗口已加载")'),'real external renderer reports verified art');
-     await click(skin,'independent desktop skin');
-     await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'End',code:'End',windowsVirtualKeyCode:35});
-     await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'End',code:'End',windowsVirtualKeyCode:35});
-     await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
-     await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
-     await until(()=>evaluate(skin+'.value==="blob"'),'blob setting applied');assert.equal((await state()).mic,true);
-     await click(skin,'restore classic desktop skin');
-     await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Home',code:'Home',windowsVirtualKeyCode:36});
-     await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Home',code:'Home',windowsVirtualKeyCode:36});
-     await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
-     await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
-     await until(()=>evaluate(skin+'.value==="classic"'),'classic setting restored');assert.equal((await state()).mic,true);
-     assert.equal(await evaluate('localStorage.getItem("voxPurple.native.petSkin")'),'classic');
-     summary.checks.push('actual external portrait loaded, settings skin toggles preserve active virtual capture');
+   const card=id=>'document.querySelector("[data-shortcut-modal=settings] button[data-vox-pet-skin='+id+']")';
+   await until(()=>evaluate('document.querySelector("[data-shortcut-modal=settings]").innerText.includes("原立绘已核验并在桌宠加载")'),'real classic renderer reports verified art');
+   if(process.env.VOX_GUI_REQUIRE_FISH==='1'){
+     await until(()=>evaluate('document.querySelector("[data-shortcut-modal=settings]").innerText.includes("图集已核验并在桌宠加载")'),'real external fish renderer decoded pinned atlas');
+     await until(()=>evaluate(card('fish')+'.querySelector("img")?.naturalWidth===1024'),'actual local fish preview loaded');
    }
+   for(const id of ['fish','blob','classic']){
+     await click(card(id),'skin selection '+id);assert.equal(await evaluate(card(id)+'.getAttribute("aria-checked")'), 'true');
+     assert.equal((await state()).mic,true);
+     assert.equal(await evaluate('localStorage.getItem("voxPurple.native.petSkin")'),id);
+   }
+   summary.checks.push('actual external art reports and three visual skin cards; changes preserve active virtual microphone');
    const bg='document.querySelector("[data-shortcut-modal=settings] input[aria-label=本次后台收音]")';
    assert.equal(await evaluate(bg+'.checked'),false);assert.equal(await evaluate(bg+'.disabled'),false);
    await click(bg,'explicit per-run background opt-in');assert.equal(await evaluate(bg+'.checked'),true);

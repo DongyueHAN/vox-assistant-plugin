@@ -6,11 +6,12 @@ const path=require('node:path'),{pathToFileURL}=require('node:url');
 const {readLines,placement,parseAction,snapshot}=require('./protocol.cjs');
 const {openChild}=require('./private-link.cjs');
 const motion=require('./drag.cjs');
+const fishAssets=require('./fish-assets.cjs');
 const {performance:dragClock}=require('node:perf_hooks');
 let launchNonce=process.env.VOX_PET_LAUNCH_NONCE;delete process.env.VOX_PET_LAUNCH_NONCE;
 const html=path.join(__dirname,'index.html'), page=pathToFileURL(html).href;
 let win,drag,anchor=null,scale=1,ready=false,shutting=false,lastPing=Date.now(),current=snapshot(),
-  artwork=null,hitbox=true,gestureTimer,watchdog,lastGesture=0,layoutPending=false;
+  artwork=null,fishLocal=false,hitbox=true,gestureTimer,watchdog,lastGesture=0,layoutPending=false;
 function write(msg){if(!shutting&&process.stdout.writable)process.stdout.write(JSON.stringify(msg)+'\n')}
 function quit(){if(shutting)return;shutting=true;clearInterval(gestureTimer);clearInterval(watchdog);app.quit()}
 function hidden(){if(ready)write({t:'hidden'});ready=false;quit()}
@@ -74,6 +75,7 @@ ipcMain.on('vox-pet-ui',(e,k,v)=>{
   if(!ready||!visible())return;
   if(k==='pulse'){if(Date.now()-lastPing<4500)write({t:'pulse'});return}
   if(k==='art-status'&&['ready','unavailable','decode-error'].includes(v)){write({t:'art-status',a:v});return}
+  if(k==='fish-status'&&['ready','unavailable','invalid','decode-error'].includes(v)){write({t:'fish-status',a:v});return}
   if(k==='stop'){action('stop-voice');return}
   if(k==='settings'){action('open-settings');return}
   if(k==='menu'){if(!drag)menu();return}
@@ -101,8 +103,8 @@ app.whenReady().then(async()=>{
   ses.setPermissionCheckHandler(()=>false);ses.setPermissionRequestHandler((_w,_p,cb)=>cb(false));
   ses.setDisplayMediaRequestHandler((_r,cb)=>cb({}));
   ses.on('will-download',e=>e.preventDefault());
-  const allowed=new Set(['index.html','style.css','renderer.js'].map(p=>pathToFileURL(path.join(__dirname,p)).href));
-  ses.webRequest.onBeforeRequest((d,cb)=>cb({cancel:![...allowed].some(u=>samePage(d.url,u))&&!(d.resourceType==='image'&&/^data:image\/webp;base64,/u.test(d.url))}));
+  const allowed=new Set(['index.html','style.css','renderer.js','fish-motion.js'].map(p=>pathToFileURL(path.join(__dirname,p)).href));
+  ses.webRequest.onBeforeRequest((d,cb)=>cb({cancel:![...allowed].some(u=>samePage(d.url,u))&&!(d.resourceType==='image'&&d.url.length<=4*1024*1024+30&&/^data:image\/(?:webp|png);base64,/u.test(d.url))}));
   win=new BrowserWindow({show:false,width:238,height:192,transparent:true,frame:false,hasShadow:false,backgroundColor:'#00000000',
     resizable:false,fullscreenable:false,minimizable:false,maximizable:false,skipTaskbar:true,focusable:false,alwaysOnTop:true,
     webPreferences:{session:ses,preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,
@@ -119,6 +121,11 @@ app.whenReady().then(async()=>{
   readLines(input,80*1024,msg=>{
     if(!msg||typeof msg!=='object')return quit();
     if(msg.t==='ping'){lastPing=Date.now();if(ready&&visible())send('vox-pet-ping');return}
+    if(msg.t==='fish-local'&&!fishLocal&&['ready','unavailable','invalid'].includes(msg.status)){
+      fishLocal=true;
+      const local=msg.status==='ready'?fishAssets.loadStaged(app.getPath('userData')):{status:msg.status};
+      send('vox-pet-fish',local);return
+    }
     if(msg.t==='art-none'&&!artwork){artwork='none';send('vox-pet-art',null);return}
     if(msg.t==='art'&&!artwork&&typeof msg.portrait==='string'&&msg.portrait.length<=64*1024&&
        /^data:image\/webp;base64,[a-z0-9+/]+=*$/iu.test(msg.portrait)){artwork=msg.portrait;send('vox-pet-art',artwork);return}

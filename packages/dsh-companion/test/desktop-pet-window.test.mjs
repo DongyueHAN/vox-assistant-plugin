@@ -42,7 +42,7 @@ test('Electron main contract: paint then visibility, bounded verified IPC, displ
   const io={env:{},stdin:new PassThrough(),stdout:new PassThrough()};
   io.stdout.on('data',b=>out.push(JSON.parse(b.toString().trim())));
   const source=readFileSync(join(dir,'main.cjs'),'utf8');
-  runInNewContext(source,{__dirname:dir,require:k=>k==='electron'?electron:k==='./private-link.cjs'?{openChild:async()=>io.stdin}:['./protocol.cjs','./drag.cjs'].includes(k)?require(join(dir,k)):require(k),
+  runInNewContext(source,{__dirname:dir,require:k=>k==='electron'?electron:k==='./private-link.cjs'?{openChild:async()=>io.stdin}:['./protocol.cjs','./drag.cjs','./fish-assets.cjs'].includes(k)?require(join(dir,k)):require(k),
     process:io,Date,JSON,URL,setTimeout,clearTimeout,setInterval,clearInterval,console});
   await new Promise(r=>setImmediate(r));
   const cmd=(k,v,frame=win.webContents.mainFrame)=>ipcMain.emit('vox-pet-ui',{sender:win.webContents,senderFrame:frame},k,v);

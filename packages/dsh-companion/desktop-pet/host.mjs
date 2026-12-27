@@ -10,6 +10,7 @@ import {fileURLToPath} from 'node:url';
 import protocol from './protocol.cjs';
 import link from './private-link.cjs';
 import {readOriginalPortrait} from '../src/local-startup.js';
+import fishAssets from './fish-assets.cjs';
 
 const appFile=fileURLToPath(new URL('./main.cjs',import.meta.url));
 const exePath=p=>typeof p==='string'&&/^[a-z]:[\\/]/iu.test(p)&&!/[<>:"|?*\x00-\x1f]/u.test(p.slice(2))&&
@@ -37,7 +38,7 @@ function launch(exe,profile,key){
   return spawn(exe,[appFile,'--user-data-dir='+profile],{cwd:dirname(appFile),env,stdio:['ignore','pipe','ignore'],windowsHide:true,shell:false});
 }
 export function createDesktopPet({startup={},getSnapshot=()=>null,subscribeSnapshot=()=>()=>{},
-  invoke=()=>{},onVisibility=()=>{},onArt=()=>{}},deps={}){
+  invoke=()=>{},onVisibility=()=>{},onArt=()=>{},onFishArt=()=>{}},deps={}){
   // Overrides for isolated tests are passed as JS functions by the host only,
   // never deserialized from settings, the network, or a renderer.
   const validate=deps.verify??verify,launchChild=deps.launch??launch,allocate=deps.allocate??allocateProfile,
@@ -98,6 +99,7 @@ export function createDesktopPet({startup={},getSnapshot=()=>null,subscribeSnaps
       notify(true);
       try{publish(g,getSnapshot())}catch{close(g,'pet-source')}
       if(!g.ending){
+        send(g,{t:'fish-local',status:g.fishState??'unavailable'});
         let portrait=null;
         try{portrait=deps.media?deps.media()?.portrait:readOriginalPortrait(startup.renderAssets)}catch{}
         g.artSent=typeof portrait==='string';
@@ -111,6 +113,10 @@ export function createDesktopPet({startup={},getSnapshot=()=>null,subscribeSnaps
     if(msg.t==='art-status'&&['ready','unavailable','decode-error'].includes(msg.a)){
       if(g.artReported)return;g.artReported=true;
       try{onArt(g.artSent===true?msg.a:'unavailable')}catch{}return
+    }
+    if(msg.t==='fish-status'&&['ready','unavailable','invalid','decode-error'].includes(msg.a)){
+      if(g.fishReported)return;g.fishReported=true;
+      try{onFishArt(g.fishState==='ready'?msg.a:g.fishState??'unavailable')}catch{}return
     }
     const action=msg.t==='action'&&protocol.parseAction(msg.a);
     if(!action)return close(g,'pet-protocol');
@@ -131,6 +137,7 @@ export function createDesktopPet({startup={},getSnapshot=()=>null,subscribeSnaps
         const exe=await validate(startup.desktopPet);if(g.ending)return;
         const profile=await allocate();g.profile=profile;
         if(g.ending){await forget(profile).catch(()=>{});return;}
+        g.fishState=startup.fishAssetsInvalid?'invalid':fishAssets.stageFishAssets(profile,startup.fishAssets);
         if(needsLink){g.key=randomBytes(24).toString('hex');g.challenge=randomBytes(24).toString('hex')}
         const p=g.child=launchChild(exe,profile,g.key);
         if(!needsLink)g.input=p.stdin;

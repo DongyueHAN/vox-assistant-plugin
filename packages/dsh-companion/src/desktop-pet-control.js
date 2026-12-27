@@ -6,7 +6,7 @@ import {createDesktopPet} from '../desktop-pet/host.mjs';
 import {readStartup} from './local-startup.js';
 
 const route='/dsh-purple-live/v1/pet-control';
-const states=new Set(['idle','off','starting','warming','mic','standby','rearming','listening','capture','thinking','speaking','paused','ducking','recovering','awoken','modelWait','cue','modelReady','error']);
+const states=new Set(['idle','off','starting','warming','mic','standby','rearming','listening','capture','thinking','speaking','paused','ducking','recovering','awoken','modelWait','cue','modelReady','error','review']);
 const bools=['active','micActive','userSpeaking','assistantSpeaking','thinking','paused','wakeEnabled'];
 const actions=new Set(['open-settings','open-session','start-voice','stop-voice','interrupt']);
 function snapshotFrom(v) {
@@ -16,7 +16,7 @@ function snapshotFrom(v) {
  state.inputLevel=v.micActive?v.inputLevel:0;
  state.outputLevel=v.assistantSpeaking?v.outputLevel:0;
  state.error=v.error==='voice-error'?'voice-error':null;
- if(v.petSkin==='classic'||v.petSkin==='blob')state.petSkin=v.petSkin;
+ if(['classic','blob','fish'].includes(v.petSkin))state.petSkin=v.petSkin;
  // Metadata stays in this parent process to invalidate captions across turns; protocol.cjs never exposes it to the child.
  state.sessionId=typeof v.sessionId==='string'&&/^[A-Za-z0-9_-]{1,160}$/u.test(v.sessionId)?v.sessionId:null;
  state.turnId=Number.isSafeInteger(v.turnId)&&v.turnId>=0?v.turnId:null;
@@ -40,6 +40,7 @@ export function installDesktopPetControl(ctx,{startup,makePet=createDesktopPet,v
  const pet=makePet({startup,getSnapshot:()=>snapshot,subscribeSnapshot(fn){listeners.add(fn);fn(snapshot);return()=>listeners.delete(fn)},
   invoke(action){if(actions.has(action))send({t:'action',action})},
   onArt(status){if(['ready','unavailable','decode-error'].includes(status))send({t:'pet-art',status})},
+  onFishArt(status){if(['ready','unavailable','invalid','decode-error'].includes(status))send({t:'pet-fish-art',status})},
   onVisibility(visible){if(!visible)revokeLease();send({t:'pet-status',healthy:true,visible:visible===true,...(visible&&lease?{viewLease:lease}:{})})}});
  function finish(ws) {
    if(owner!==ws)return;

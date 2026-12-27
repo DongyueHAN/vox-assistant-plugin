@@ -7220,7 +7220,7 @@ function mount({container=document.body,openWebSocket=hostSocket,avatarOptions, 
    };
  }
  liveVoice?.native?.attach({live,host:voiceBox,widget:shell,open:()=>show(true),close:()=>show(false),mouth:value=>avatar?.setMouth(value),setSkin:next=>wear(next),setSound:value=>reminders?.setSound(value),setPress:value=>reminders?.setPress(value)});
- return {dispose,shell,refreshAvatar:()=>wear(skin),connectReminders,open:()=>show(true),snapshot:gate.snapshot,voice:()=>live?.snapshot(),
+ return {dispose,shell,refreshAvatar:()=>wear(skin),connectReminders,nativeAppearance:value=>liveVoice?.native?.onAppearance?.(value),open:()=>show(true),snapshot:gate.snapshot,voice:()=>live?.snapshot(),
    useVoicePortal,voiceRouteChanged:next=>live?.routeChanged(next),voiceCatalogue:(provider,models)=>live?.catalogueReady(provider,models)}
 }
 g.VoxPurpleWidget={mount,hostSocket};
@@ -9432,12 +9432,12 @@ function createNativeVoicePanel(ctx,require) {
   const safeSet=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
   const prefs={duplex:safeGet('voxPurple.native.duplex')==='classic'?'classic':'natural',
     wake:safeGet('voxPurple.native.wake')==='on',caption:safeGet('voxPurple.native.caption')==='on',
-    petSkin:safeGet('voxPurple.native.petSkin')==='blob'?'blob':'classic',
+    petSkin:['classic','blob','fish'].includes(safeGet('voxPurple.native.petSkin'))?safeGet('voxPurple.native.petSkin'):'classic',
     skin:safeGet('voxPurple.skin.v1')==='classic'?'classic':'kitten',
     press:(safeGet('voxPurple.pressSound')??safeGet('voxPurple.chime')??'on')!=='off',sound:safeGet('voxPurple.chime')!=='off'};
   let bound=null,selected=null,rows=new Map(),instance,ctrl,shell,bar,identity,info,primary,interrupt,confirmBox,confirmButton,confirmText,
     petButton,petVisible=false,petHealthy=false,petSocket=null,last=empty(),dead=false,scopeOff,caption='',background=false,
-    pending=null,viewLease=null,classicStatus=null,privateOpen=false,lastSemantic='',lastSentAt=-Infinity,lastPetState='',notice='',lifetime=null;
+    pending=null,viewLease=null,classicStatus=null,fishStatus=null,appearance={classic:null,fish:null,fishStatus:'unavailable'},privateOpen=false,lastSemantic='',lastSentAt=-Infinity,lastPetState='',notice='',lifetime=null;
   const listeners=new Set(),settingsListeners=new Set();
   const sectionId='vox-native-voice-settings';
   const microphonePath='M12 3a3 3 0 0 1 3 3v6a3 3 0 1 1-6 0V6a3 3 0 0 1 3-3ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-4 0h8';
@@ -9448,7 +9448,7 @@ function createNativeVoicePanel(ctx,require) {
     if(last.active)return '正在连接语音…';
     return '麦克风已关闭';
   }
-  function updateSettings(){for(const fn of settingsListeners)try{fn({prefs:{...prefs},background,petVisible,petHealthy,active:last.active,classicStatus})}catch{}}
+  function updateSettings(){for(const fn of settingsListeners)try{fn({prefs:{...prefs},background,petVisible,petHealthy,active:last.active,classicStatus,fishStatus,appearance})}catch{}}
   function paint(){
     if(identity){identity.textContent=title();identity.title=bound??''}
     if(info)info.textContent=notice||(!bound?'在原生会话页点击麦克风图标选择目标。':statusText());
@@ -9465,7 +9465,7 @@ function createNativeVoicePanel(ctx,require) {
     else{shell?.setAttribute('data-phase','idle');instance?.nativeMouth?.(0)}
   }
   function publish(next=last){
-    last=next;const semantic=JSON.stringify([last.state,last.active,last.micActive,last.userSpeaking,last.assistantSpeaking,last.thinking,last.paused,last.wakeEnabled,last.turnId,last.sessionId,last.error,petVisible,petHealthy,prefs.caption,prefs.petSkin,classicStatus,caption,bound,title(),!!pending,notice,background]);
+    last=next;const semantic=JSON.stringify([last.state,last.active,last.micActive,last.userSpeaking,last.assistantSpeaking,last.thinking,last.paused,last.wakeEnabled,last.turnId,last.sessionId,last.error,petVisible,petHealthy,prefs.caption,prefs.petSkin,classicStatus,fishStatus,caption,bound,title(),!!pending,notice,background]);
     const now=performance.now();const changed=semantic!==lastSemantic;
     if(changed||now-lastSentAt>=100){
       lastSemantic=semantic;lastSentAt=now;for(const fn of listeners)try{fn(last)}catch{};paint();updateSettings();
@@ -9483,7 +9483,7 @@ function createNativeVoicePanel(ctx,require) {
     return true;
   }
   function lostPet(){
-    const was=petVisible||petHealthy||background;petVisible=false;petHealthy=false;lastPetState='';viewLease=null;classicStatus=null;caption='';background=false;
+    const was=petVisible||petHealthy||background;petVisible=false;petHealthy=false;lastPetState='';viewLease=null;classicStatus=null;fishStatus=null;caption='';background=false;
     if(was)stopVoice();publish();
   }
   function settingsGuide(){
@@ -9521,6 +9521,7 @@ function createNativeVoicePanel(ctx,require) {
           if(petVisible&&petHealthy){notice='';if(!was)closePanel()}publish();return
         }
         if(m.t==='pet-art'&&['ready','unavailable','decode-error'].includes(m.status)){classicStatus=m.status;publish();return}
+        if(m.t==='pet-fish-art'&&['ready','unavailable','invalid','decode-error'].includes(m.status)){fishStatus=m.status;publish();return}
         if(m.t!=='action')return;
         if(m.action==='stop-voice')stopVoice();
         else if(m.action==='interrupt'&&last.active)ctrl?.interrupt();
@@ -9557,6 +9558,7 @@ function createNativeVoicePanel(ctx,require) {
       caption=prefs.caption&&petVisible&&s.assistantSpeaking?Array.from(String(text??'').replace(/[\u0000-\u001f\u007f]/gu,' ').trim()).slice(0,60).join(''):'';
       publish({...s,sessionId:bound})
     },
+    onAppearance(next){appearance=next;lastSemantic='';publish()},
     onBound(id){if(id!==bound)stopVoice()},
     onPhase(state,text){if(state==='error'){notice=String(text??'语音已停止。').slice(0,180);publish()}},
     backgroundAllowed:()=>last.active&&petVisible&&petHealthy&&background,
@@ -9621,14 +9623,14 @@ function createNativeVoicePanel(ctx,require) {
   const compactVoiceCSS='.vox-native-compact .vox-native-retired{display:none!important}.vox-native-compact{--ink:var(--dsw-alias-label-primary,CanvasText);--muted:var(--dsw-alias-label-secondary,GrayText);--accent:var(--dsw-alias-brand-primary,#745db2);--line:var(--dsw-alias-border-l2,#8886);color-scheme:light dark}.vox-native-compact .vp-panel,.vox-native-compact .vp-panel header{background:var(--dsw-alias-bg-base,Canvas);color:var(--ink);border-color:var(--line)}.vox-native-compact .vp-panel header strong{flex:1}.vox-native-compact .vp-panel header button[data-nv]{border-radius:5px;height:27px;width:27px;display:inline-grid;place-items:center;color:var(--muted);border:1px solid transparent}.vox-purple.vox-native-compact.vp-voice-active .vp-panel header button[data-nv]{display:inline-grid!important}.vox-native-compact .vp-panel header button[data-nv]:hover{border-color:var(--line);color:var(--ink);background:var(--dsw-alias-bg-hover,#8882)}.vox-native-compact .vp-live{display:grid!important;gap:6px;padding:10px 14px!important}.vp-native-settings{display:grid;gap:8px;min-width:0}.vp-native-settings small{color:var(--muted);font-size:12px}.vp-native-settings strong,.vp-native-settings p{overflow-wrap:anywhere;margin:0;font-size:13px}.vp-native-settings [role=status]{color:var(--muted);line-height:1.4}.vp-native-row{display:flex;flex-wrap:wrap;gap:6px}.vp-native-settings button{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;color:var(--ink);background:transparent;cursor:pointer}.vp-native-settings button[data-nv=primary],.vp-native-settings button[data-nv=confirm]{background:var(--accent);color:white;border-color:var(--accent);flex:1}.vp-native-settings button:disabled{opacity:.5;cursor:default}.vp-native-settings [data-nv=confirmation]{border:1px solid var(--line);border-radius:7px;padding:9px;display:grid;gap:9px}.vp-native-settings [hidden]{display:none!important}';
   for(const name of ['conversation.hero.options','conversation.session.header.utilities'])ctx.slots.inject(name,()=>ctx.slots.register({name,id:'vox-native-voice-controls',order:76},registerSeat));
   function VoiceSettings(){
-    const [view,setView]=useState(()=>({prefs:{...prefs},background,petVisible,petHealthy,active:last.active,classicStatus}));
+    const [view,setView]=useState(()=>({prefs:{...prefs},background,petVisible,petHealthy,active:last.active,classicStatus,fishStatus,appearance}));
     useEffect(()=>{settingsListeners.add(setView);return()=>settingsListeners.delete(setView)},[]);
     function change(e,k,v){
       if(!e.isTrusted)return;
       if(k==='background'){background=v===true&&petVisible&&petHealthy&&last.active;if(document.hidden&&!background)stopVoice()}
       else if(k==='wake'){prefs.wake=v===true;safeSet('voxPurple.native.wake',v?'on':'off')}
       else if(k==='duplex'&&['classic','natural'].includes(v)){prefs.duplex=v;safeSet('voxPurple.native.duplex',v)}
-      else if(k==='petSkin'&&['classic','blob'].includes(v)){prefs.petSkin=v;safeSet('voxPurple.native.petSkin',v)}
+      else if(k==='petSkin'&&['classic','blob','fish'].includes(v)){prefs.petSkin=v;safeSet('voxPurple.native.petSkin',v)}
       else if(k==='caption'){prefs.caption=v===true;safeSet('voxPurple.native.caption',v?'on':'off');if(!v)caption=''}
       else if(k==='skin'&&['classic','kitten'].includes(v)){prefs.skin=v;safeSet('voxPurple.skin.v1',v);instance?.setSkin?.(v)}
       else if(k==='sound'){prefs.sound=v===true;safeSet('voxPurple.chime',prefs.sound?'on':'off');instance?.setSound?.(prefs.sound)}
@@ -9639,6 +9641,38 @@ function createNativeVoicePanel(ctx,require) {
       h('label',{htmlFor:name,style:{display:'grid',gap:4}},h('strong',null,typeof description==='string'?description:description[0]),Array.isArray(description)?h('small',{style:{color:'var(--dsw-alias-label-secondary,GrayText)'}},description[1]):null),control);
     const toggle=(k,label,disabled=false)=>h('input',{id:k,type:'checkbox','aria-label':label,checked:k==='background'?view.background:view.prefs[k],disabled,onChange:e=>change(e,k,e.target.checked)});
     const select=(k,label,values)=>h('select',{id:k,'aria-label':label,value:view.prefs[k],onChange:e=>change(e,k,e.target.value)},...values.map(([v,t])=>h('option',{key:v,value:v},t)));
+
+    function skinCards(){
+      const current=view.prefs.petSkin,classicReady=view.classicStatus==='ready'||!!view.appearance.classic,
+        fishReady=view.fishStatus==='ready'||view.fishStatus===null&&view.appearance.fishStatus==='ready';
+      const missingFish=view.fishStatus??view.appearance.fishStatus;
+      const choices=[
+        {id:'classic',label:'经典小紫',note:view.classicStatus==='decode-error'?'原立绘无法显示，降级紫团子':view.classicStatus==='unavailable'?'桌宠原立绘不可用，降级紫团子':view.classicStatus==='ready'?'原立绘已核验并在桌宠加载':classicReady?'已核验原立绘':'缺少合法立绘时显示紫团子'},
+        {id:'blob',label:'紫团子',note:'内置透明小团子'},
+        {id:'fish',label:'大肥鱼',note:missingFish==='invalid'?'图集或许可文件未通过校验，降级紫团子':missingFish==='decode-error'?'图集无法解码，降级紫团子':view.fishStatus==='ready'?'图集已核验并在桌宠加载':fishReady?'已核验 Beta1 图集':'未配置完整图集，降级紫团子'}
+      ];
+      const preview=(item)=>{
+        const wrap={width:76,height:76,position:'relative',overflow:'hidden',display:'grid',placeItems:'center',borderRadius:8,background:'color-mix(in srgb,CanvasText 5%,transparent)'};
+        if(item.id==='classic'&&view.appearance.classic)return h('span',{style:wrap},h('img',{src:view.appearance.classic,alt:'',draggable:false,style:{maxWidth:'100%',width:'100%',height:'100%',objectFit:'contain'}}));
+        if(item.id==='fish'&&view.appearance.fish)return h('span',{style:wrap},h('img',{src:view.appearance.fish,alt:'',draggable:false,style:{position:'absolute',left:0,top:0,width:'200%',maxWidth:'none',height:'100%',objectFit:'fill'}}));
+        if(item.id==='blob')return h('span',{style:wrap},h('span',{style:{width:55,height:49,position:'relative',borderRadius:'43% 52% 45% 48%',background:'linear-gradient(145deg,#e9e0fa,#b59de4 58%,#8c6ec4)',boxShadow:'inset 0 2px 5px #fff9'}},
+          h('i',{style:{position:'absolute',top:17,left:15,width:4,height:6,background:'#483656',borderRadius:'50%'}}),h('i',{style:{position:'absolute',top:17,right:15,width:4,height:6,background:'#483656',borderRadius:'50%'}}),h('i',{style:{position:'absolute',top:27,left:23,width:9,height:4,background:'#704361',borderRadius:4}})));
+        return h('span',{style:wrap,'aria-hidden':true},h('span',{style:{fontSize:30,opacity:.55}},item.id==='fish'?'鱼':'◆'));
+      };
+      return h('div',{style:{display:'grid',gap:8,padding:'10px 0',borderBottom:'1px solid var(--dsw-alias-border-l3,#8884)'}},
+        h('strong',null,'独立桌宠皮肤'),
+        h('small',{style:{color:'var(--dsw-alias-label-secondary,GrayText)'}},'切换仅改变同一窗口的外观与动作，不会打开麦克风、更换模型或中断当前回答。'),
+        h('div',{role:'radiogroup','aria-label':'独立桌宠皮肤',style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(100px,1fr))',gap:8}},
+          ...choices.map((item,index)=>h('button',{key:item.id,type:'button',role:'radio','aria-checked':current===item.id,'aria-label':item.label,'data-vox-pet-skin':item.id,tabIndex:current===item.id?0:-1,
+            style:{display:'flex',flexDirection:'column',alignItems:'center',gap:5,padding:9,minWidth:0,textAlign:'center',color:'inherit',background:'transparent',borderRadius:9,
+              border:'1px solid '+(current===item.id?'var(--dsw-alias-brand-primary,#9173d8)':'var(--dsw-alias-border-l2,#8886)')},
+            onClick:e=>change(e,'petSkin',item.id),onKeyDown:e=>{
+              const d={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[e.key];if(!d||!e.isTrusted)return;e.preventDefault();
+              const next=choices[(index+d+choices.length)%choices.length].id;change(e,'petSkin',next);e.currentTarget.parentElement.querySelector('[data-vox-pet-skin="'+next+'"]')?.focus()
+            }},preview(item),h('strong',null,item.label),h('small',{style:{fontSize:11,lineHeight:1.35,overflowWrap:'anywhere',color:'var(--dsw-alias-label-secondary,GrayText)'}},item.note)))),
+        h('small',{style:{fontSize:11,color:'var(--dsw-alias-label-secondary,GrayText)'}},'大肥鱼原作者 YunYueSama · github.com/YunYueSama/codex-deepseek-pet。图集来自本机自备的已核验素材；改编只涉及桌宠显示。社区参考作品、商标等权利需另行确认。'))
+    }
+
     return h('section',{style:{display:'grid',gap:6,minWidth:0}},
       h('h3',null,'语音与桌宠'),
       row('duplex',['语音交互模式','下一次明确开麦使用；自然模式需要本机增强组件。'],select('duplex','语音交互模式',[['natural','自然全双工'],['classic','经典模式']])),
@@ -9646,7 +9680,7 @@ function createNativeVoicePanel(ctx,require) {
       row('caption',['桌宠显示当前字幕','仅本轮正在播报的短字幕，不保存。'],toggle('caption','桌宠显示当前字幕')),
       row('sound','完成提示音',toggle('sound','完成提示音')),
       row('press','桌宠按压音效',toggle('press','桌宠按压音效')),
-      row('petSkin',['独立桌宠皮肤',view.classicStatus==='ready'?'经典小紫立绘已通过校验且窗口已加载。':view.classicStatus==='decode-error'?'经典立绘已发送但无法显示，当前降级紫团子。':view.classicStatus==='unavailable'?'经典立绘未配置或未通过校验，当前降级紫团子。':'默认经典小紫；未取得合法立绘时显示紫团子。'],select('petSkin','独立桌宠皮肤',[['classic','经典小紫'],['blob','紫团子']])),
+      skinCards(),
       row('skin',['应用内小紫形象','独立桌宠仍使用现有本机小紫素材或中性形象。'],select('skin','应用内小紫形象',[['kitten','猫团子'],['classic','经典小紫']])),
       row('background',['本次后台收音','仅在独立桌宠已显示且本次语音运行中有效；关麦、切会话或桌宠断连即撤销。'],toggle('background','本次后台收音',!(view.petVisible&&view.petHealthy&&view.active))));
   }
@@ -9714,7 +9748,7 @@ function dailyVoiceSocket(win,location){
   };
 }
 let completionClipIndex=-1;
-function loadLocalVoxMedia(instance, signal) {
+function loadLocalVoxMediaWindows(instance, signal) {
   if (!dailyVoiceSocket(window,location)) return;
   const endpoint=new URL('/dsh-purple-live/v1/dsh/local-media',location.href);
   return fetch(endpoint,{credentials:'same-origin',redirect:'error',cache:'no-store',signal})
@@ -9724,6 +9758,10 @@ function loadLocalVoxMedia(instance, signal) {
       if (signal.aborted || !instance.shell.isConnected || !media) return;
       const image=x=>typeof x==='string'&&x.length<=70000&&/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(x);
       const cue=x=>typeof x==='string'&&x.length<=144000&&/^[A-Za-z0-9+/]+=*$/.test(x);
+      const petArt=media.fishAppearance;
+      const fishPreview=petArt?.status==='ready'&&typeof petArt.preview==='string'&&petArt.preview.length===667522&&/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(petArt.preview)?petArt.preview:null;
+      instance.nativeAppearance?.({classic:image(media.portrait)?media.portrait:null,
+        fish:fishPreview,fishStatus:fishPreview?'ready':petArt?.status==='invalid'||petArt?.status==='ready'?'invalid':'unavailable'});
       if(!image(media.portrait)||!image(media.mark)||!Array.isArray(media.cues)||
         ![0,3].includes(media.cues.length)||!media.cues.every(cue)) return;
       dailyPortraitOptions.portraitSrc=media.portrait;dailyPortraitOptions.kittenSrc=media.mark;
@@ -9748,7 +9786,7 @@ function mountVoxDesktop(bridge,onPending,pendingChannel,nativeUI){
       if(voice)voice.hidden=true;
     }
     window.__voxPurpleInstance=instance;
-    loadLocalVoxMedia(instance,mediaLifetime.signal);
+    loadLocalVoxMediaWindows(instance,mediaLifetime.signal);
   }catch(error){theme.remove();throw error}
   return ()=>{
     mediaLifetime.abort();instance.dispose();theme.remove();
