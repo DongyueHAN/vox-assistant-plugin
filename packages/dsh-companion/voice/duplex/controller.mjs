@@ -7,7 +7,7 @@ import {stopCommand} from './interruption.mjs';
 // One pending draft and at most two unresolved finals per owner socket.
 // Routing, history and cancellation authority stay with the host.
 export function turnController(ctx){
-  const {planInput,send,answer,beginCapture,later,natural}=ctx;
+  const {planInput,send,answer,beginCapture,later,natural,canCombine=()=>true}=ctx;
   let draft=null,pair=null;
   function dropDraft(review=false){
     const prev=draft;draft=null;clearTimeout(prev?.timer);
@@ -62,7 +62,7 @@ export function turnController(ctx){
     if(keep)for(const text of p.parts)if(text)send('sense-review',{turn:ctx.turn,text});
   }
   function ordinary(text){
-    return !!text&&fitsVoiceText(text)&&!stopCommand(text)&&!planInput(text).local&&
+    return !!text&&fitsVoiceText(text)&&!stopCommand(text)&&canCombine(text)&&!planInput(text).local&&
       (!ctx.journal||acceptsNewHistoryText(text));
   }
   function combined([a,b]){

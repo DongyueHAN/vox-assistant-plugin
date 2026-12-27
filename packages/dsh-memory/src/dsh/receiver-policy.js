@@ -5,7 +5,7 @@ export const DEFAULT_RECEIVER_EPOCH='native-xiaozi-default-v1';
 // Explicit overlay must never make a child, delegated, shared or hidden
 // conversation an owner receiver. Native ordinary mode is otherwise unchanged.
 export function receiverHeaderAllowed(header){
- return !!header&&!header.origin&&!header.parentSession&&!header.isSeeded&&!header.delegationDepth&&header.private!==true&&
+ return !!header&&!header.origin&&!header.parentSession&&!header.parentSessionId&&!header.isSeeded&&!header.delegationDepth&&header.private!==true&&header.hidden!==true&&header.shared!==true&&
    !['private','hidden','shared'].includes(header.visibility);
 }
 export function nativePrivateHistory(header,events){

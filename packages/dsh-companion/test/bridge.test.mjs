@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {createVoiceOptions} from '../src/voice-host.js';
 import assert from 'node:assert/strict';
 import {
   CompanionBridge,
@@ -176,10 +177,16 @@ test('the bridge refuses a work Session, a running companion, and empty input be
   );
 });
 
-test('cancel delegates to the native Session controller', async () => {
-  const {bridge, calls} = setup();
-  assert.deepEqual(await bridge.cancel('session-companion'), {accepted: true});
-  assert.deepEqual(calls.cancel, [{sessionId: 'session-companion'}]);
+test('cancel delegates only for a uniquely owned active native request', async () => {
+  const {bridge, calls, agent} = setup({hang:true});
+  assert.deepEqual(await bridge.cancel(agent.id), {accepted:false});
+  const ctrl=new AbortController();
+  const waiting=bridge.ask({sessionId:agent.id,text:'test',signal:ctrl.signal});
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(await bridge.cancel(agent.id), {accepted:true});
+  assert.deepEqual(await bridge.cancel(agent.id), {accepted:false});
+  ctrl.abort();await assert.rejects(waiting,e=>e.code==='ABORTED');
+  assert.deepEqual(calls.cancel,[{sessionId:agent.id}]);
 });
 
 test('a hung native turn times out instead of letting the caller speak an old answer', async () => {
@@ -220,6 +227,7 @@ test('native model selection stays scoped to the new Agent without modifying the
   f.ctx.llm={async resolveCallConfig(route){routes.push(['validate',route])}};
   f.agent.model={select(route){routes.push(['select',route])}};
   const route={provider:'fixture',model:'exact'};
+  f.ctx.sessionController.create=async req=>{f.calls.create.push(req);return {sessionId:f.agent.id,agentPreset:req.agentPreset}};
   await f.bridge.createConversation({route,unique:true});
   assert.ok(f.calls.create[0].sessionId);
   assert.deepEqual(routes,[['validate',route],['select',route]]);
@@ -228,7 +236,7 @@ test('native model selection stays scoped to the new Agent without modifying the
 
 test('cancel cannot target an unrelated work Agent', async()=>{
   const f=setup({preset:'work'});
-  await assert.rejects(()=>f.bridge.cancel(f.agent.id), e=>e.code==='WRONG_PRESET');
+  assert.deepEqual(await f.bridge.cancel(f.agent.id), {accepted:false});
   assert.equal(f.calls.cancel.length,0);
 });
 
@@ -326,6 +334,97 @@ test('live preview is disabled for the explicit committed-only policy',async()=>
   assert.deepEqual(h.delivered.map(p=>p[0]),['committed']);
 });
 
+test('bound bridge accepts only exact ordinary native Session identity and preserves selected routes',async()=>{
+  for(const preset of ['standard','chat','vox-companion']){
+    const f=setup({preset});let changed=0;
+    f.agent.model={select(){changed++}};
+    const bind=await f.bridge.bindConversation({sessionId:f.agent.id,isCurrent:()=>true});
+    assert.equal(bind.sessionId,f.agent.id);
+    const r=await f.bridge.ask({sessionId:f.agent.id,bound:true,text:'persist',isCurrent:()=>true});
+    assert.equal(r.text,'最终回答');assert.equal(f.calls.create.length,0);assert.equal(changed,0);assert.equal(f.calls.prompt.length,1);
+  }
+  for(const props of [{preset:'other'},{parent:'subagent-parent'},{origin:'subagent'}]){
+    const f=setup({preset:props.preset??'standard'});
+    if(props.parent)f.agent.session.header.parentSession=props.parent;
+    if(props.origin)f.agent.session.header.origin=props.origin;
+    await assert.rejects(()=>f.bridge.bindConversation({sessionId:f.agent.id,isCurrent:()=>true}),e=>e.code==='WRONG_PRESET');
+    assert.equal(f.calls.create.length,0);assert.equal(f.calls.prompt.length,0);
+  }
+  const wrong=setup({preset:'standard'});
+  await assert.rejects(()=>wrong.bridge.bindConversation({sessionId:'missing'}),e=>e.code==='SESSION_UNAVAILABLE');
+  await assert.rejects(()=>wrong.bridge.bindConversation({sessionId:'../evil'}),e=>e.code==='INVALID_SESSION');
+  assert.equal(wrong.calls.create.length,0);
+});
+test('bound speech detaches from an owned native turn without cancelling it',async()=>{
+  const h=streamHarness(),ctrl=new AbortController();
+  const p=h.ask({bound:true,signal:ctrl.signal,cancelOnAbort:reason=>reason?.code!=='VOICE_DETACHED'});
+  await h.ready;h.start();h.open('ours');h.chunk({type:'text-delta',index:0,text:'first.'});
+  ctrl.abort({code:'VOICE_DETACHED'});await assert.rejects(p,e=>e.code==='ABORTED');
+  assert.equal(h.f.calls.cancel.length,0);
+  h.message([{type:'text',text:'first. final.'}]);h.done();
+  assert.equal(h.delivered.length,1);
+});
+test('runtime context messages are not competing human input',async()=>{
+  const h=streamHarness();
+  const p=h.ask({bound:true});await h.ready;h.start();
+  for(const kind of ['runtime-context','skill-catalog','time-context'])h.durable('user/message',{source:{kind},content:[{type:'text',text:'injected'}]});
+  h.open('ours');h.chunk({type:'text-delta',index:0,text:'answer'});
+  h.message([{type:'text',text:'answer'}]);h.done();assert.equal((await p).text,'answer');
+});
+test('an explicit interrupt removes only a racing voice queue item, never foreign active work',async()=>{
+  const f=setup({preset:'standard',hang:true}),ctrl=new AbortController();
+  f.agent.inbox={nextTurn:[],nextStep:[]};
+  const queueRemovals=[];
+  f.ctx.sessionController.updateQueue=async r=>{queueRemovals.push(r);return {accepted:true}};
+  let admitted;
+  f.ctx.sessionController.prompt=async req=>{
+    f.agent.status='running';
+    f.push('turn/start',{turn:2});
+    f.push('user/message',{source:{kind:'user',rpcId:'foreign'}});
+    f.agent.inbox.nextTurn.push({id:'ours-item',source:{kind:'user',rpcId:req.requestId}},{id:'foreign-item',source:{kind:'user',rpcId:'foreign-queued'}});
+    admitted=true;
+  };
+  const waiting=f.bridge.ask({sessionId:f.agent.id,bound:true,text:'voice',signal:ctrl.signal,cancelOnAbort:true});
+  await new Promise(r=>setImmediate(r));assert.ok(admitted);
+  ctrl.abort('interrupt');await assert.rejects(waiting,e=>e.code==='ABORTED');
+  assert.deepEqual(queueRemovals,[{sessionId:f.agent.id,itemId:'ours-item',action:{kind:'remove'}}]);assert.equal(f.calls.cancel.length,0);
+});
+test('mixed ownership and a later foreign native turn prohibit cancellation',async()=>{
+  const h=streamHarness(),ctrl=new AbortController();
+  const p=h.ask({bound:true,signal:ctrl.signal,cancelOnAbort:true});
+  await h.ready;h.start();h.open('ours');
+  h.durable('user/message',{source:{kind:'user',rpcId:'foreign-steer'},content:[{type:'text',text:'other'}]});
+  await assert.rejects(p,e=>e.code==='MIXED_TURN');ctrl.abort();
+  assert.equal(h.f.calls.cancel.length,0);
+  assert.deepEqual(await h.f.bridge.cancel(h.f.agent.id),{accepted:false});
+});
+test('session/generation lost during resolution never prompts or creates fallback', async()=>{
+  const f=setup({preset:'standard'});let active=true,resolve;
+  f.ctx.sessionController.resolveAgent=()=>new Promise(r=>resolve=r);
+  const task=f.bridge.ask({sessionId:f.agent.id,bound:true,text:'stale',isCurrent:()=>active});
+  active=false;resolve({agent:f.agent});
+  await assert.rejects(task,e=>e.code==='BINDING_CHANGED');
+  assert.equal(f.calls.prompt.length,0);assert.equal(f.calls.create.length,0);
+});
+test('voice options reuse and confirm exact native ID; no route override or duplicate ACK history',async()=>{
+  let creates=0;const calls=[];
+  const bridge={async createConversation(o){assert.equal(o.route,undefined);creates++;return {sessionId:'real-native'}},
+    async bindConversation({sessionId}){assert.equal(sessionId,'real-native')},
+    async ask(o){calls.push(o);o.onText('ok','ok');return {text:'ok',endReason:{kind:'completed'}}}};
+  const b={sessionId:null,isCurrent:()=>true,onCreated(id){this.sessionId=id;return true}};
+  const options=createVoiceOptions(bridge,{env:{},startup:{}});
+  for(let i=0;i<2;i++)assert.equal(await options.reply({nativeSession:b,route:{provider:'ignore',model:'ignore'}},['question'],new AbortController().signal,()=>{},[{user:'old',assistant:'old'}]),'ok');
+  assert.equal(creates,1);assert.equal(calls.length,2);assert.ok(calls.every(x=>x.bound&&x.sessionId==='real-native'&&!x.historyContext&&x.requestId.startsWith('vox-spoken-')));
+  assert.equal(calls[0].cancelOnAbort({code:'VOICE_DETACHED'}),false);
+  assert.equal(calls[0].cancelOnAbort('interrupt'),true);
+});
+test('a failed explicit binding does not silently mint a different native conversation',async()=>{
+  let creates=0;const bridge={async createConversation(){creates++;return {sessionId:'unexpected'}},async bindConversation(){throw Error('invalid ID')},async ask(){throw Error('unexpected')}};
+  const options=createVoiceOptions(bridge,{env:{},startup:{}});
+  const b={sessionId:'invalid',isCurrent:()=>true,onCreated(){throw Error('unexpected')}};
+  await assert.rejects(()=>options.reply({nativeSession:b},['x'],new AbortController().signal,()=>{}),/model-request/);
+  assert.equal(creates,0);
+});
 test('aborting a request cannot cancel a foreign active turn, even before admission returns',async()=>{
   const f=setup({hang:true}), abort=new AbortController();
   f.ctx.sessionController.prompt=async()=>{

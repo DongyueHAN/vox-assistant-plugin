@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>小紫桌宠</title><link rel="stylesheet" href="./style.css"></head>
+<body><main><div id="caption" aria-live="polite" hidden></div>
+<div id="pet" title="小紫 · 拖动移动，滚轮缩放，右键打开菜单" role="img" aria-label="小紫桌宠">
+  <span class="shadow"></span><span class="shard"></span>
+  <div class="face"><i></i><i></i><b id="mouth"></b></div>
+  <img id="portrait" alt="" hidden draggable="false">
+  <span id="voice-mark" aria-hidden="true"><b></b></span>
+</div>
+<section id="dock"><span class="lamp" aria-hidden="true"></span><strong>小紫</strong><span id="state" role="status">待命</span>
+<button id="stop" type="button" hidden title="立即停止拾音，不取消已提交的 DSH 任务">关麦</button>
+<button id="menu" type="button" aria-label="桌宠菜单" title="桌宠菜单">⋯</button></section>
+</main><script src="./renderer.js"></script></body></html>

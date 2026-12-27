@@ -37,7 +37,16 @@ for (const name of [
 ]) {
   let fragment=source(rendererRoot+'/renderer-src/'+name).replaceAll('\r\n','\n');
   if(name==='00-desktop-view.jsfrag')fragment=adaptCompletionInbox(fragment);
-  bundle += (name==='20-widget-and-work-state.jsfrag'?upgradeVoiceConsent(fragment).replace('return {dispose,shell,connectReminders,','return {dispose,shell,refreshAvatar:()=>wear(skin),connectReminders,'):fragment) + '\n';
+  if(name==='20-widget-and-work-state.jsfrag'){
+    fragment=upgradeVoiceConsent(fragment).replace('return {dispose,shell,connectReminders,','return {dispose,shell,refreshAvatar:()=>wear(skin),connectReminders,');
+    if(platform==='windows'){
+      fragment=fragment.replace('retention.checked=true;retention.setAttribute','retention.checked=!privateOnly;retainLabel.hidden=privateOnly;retention.setAttribute')
+        .replace('retention.disabled=busy;recordRow','retention.disabled=busy||privateOnly;recordRow')
+        .replace('resume,ticket,retention.checked);','resume,ticket,!privateOnly&&retention.checked);')
+        .replace("return retention.checked?{mode:'model'","return !privateOnly&&retention.checked?{mode:'model'");
+    }
+  }
+  bundle += fragment+'\n';
 }
 bundle += source(rendererRoot+'/plugin/voice/work-intent.mjs')
   .replace(/^export (?=function )/gmu, '').trimEnd() + '\n';
@@ -52,9 +61,10 @@ for (const name of ['40-workbench-and-chat-ui.jsfrag','50-dsh-request-transport.
     fragment=fragment.replace(registration,registration+"\n  ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:panelId,order:46,label:()=> '\u5c0f\u7d2b\u8bed\u97f3'},()=>h('svg',{width:20,height:20,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.6,'aria-hidden':true},h('path',{d:'M4 5h16v12H9l-5 3z'}))));");
   }
   if (name === '70-dsh-shell-adapter.jsfrag') {
+    if(platform==='windows')bundle+=fs.readFileSync(path.join(here,'native-voice-client.jsfrag'),'utf8')+'\n';
     fragment = fragment.replace("function dailyVoiceSocket(win,location){", "function dailyVoiceSocket(win,location){\n"
       + "  if(win.top===win&&win.isSecureContext&&['http:','https:'].includes(location.protocol)&&['127.0.0.1','localhost','[::1]'].includes(location.hostname)){\n"
-      + "    return path=>{if(path!=='/dsh-purple-live/v1/call')throw Error('Unexpected voice route');const url=new URL(path,location.origin);url.protocol=location.protocol==='https:'?'wss:':'ws:';return new win.WebSocket(url.href);};\n"
+      + "    return path=>{if("+(platform==='windows'?"!['/dsh-purple-live/v1/call','/dsh-purple-live/v1/pet-control'].includes(path)":"path!=='/dsh-purple-live/v1/call'")+")throw Error('Unexpected voice route');const url=new URL(path,location.origin);url.protocol=location.protocol==='https:'?'wss:':'ws:';return new win.WebSocket(url.href);};\n"
       + "  }");
     fragment=adaptCompletionSummary(addLocalMediaAdapter(fragment));
     fragment = fragment.replace("id: 'dsh-purple-companion-p1a'", "id: '@vox/dsh-companion'");

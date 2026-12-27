@@ -44,7 +44,7 @@ function watchPurpleMedia({current,stop,track,audio,media,permissions,wake,wall=
   release.fresh=fresh;
   return release;
 }
-function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshModels=false,wakeWord=false,modelOnly=false,noKeyTest=false,openJournal,wakeClips=[],onPhase=()=>{},onWake=()=>{},onMouth=()=>{},onLayout=()=>{}}){
+function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshModels=false,wakeWord=false,modelOnly=false,noKeyTest=false,openJournal,native=null,privateOnly=false,wakeClips=[],onPhase=()=>{},onWake=()=>{},onMouth=()=>{},onLayout=()=>{}}){
   box.innerHTML=[
     '<div class="vp-title"><h2>实时语音</h2><span class="vp-badge"><i></i><span data-live="phase">未开启</span></span></div>',
     '<p class="vp-line" data-live="main" role="status">开启后可以直接说话；小紫回复时，也可以直接开口打断。</p>',
@@ -70,19 +70,29 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     save.checked=false;
     box.querySelector('p.vp-note:last-child').textContent='本机规则测试回复 · 非大模型。不用网络或 API Key，音频不落盘。收起即结束。';
   }
-  const chooser=dshModels?g.VoxPurpleDshChooser?.mount(box,{modelWake:wakeWord?event=>start(event,true,true):null,openJournal}):null;
+  if(native){
+    box.querySelector('h2').textContent='原生会话语音';
+    at('main').textContent='主动开麦后，转写交给绑定会话的原生模型。';
+    at('config').querySelector('summary').textContent='语音偏好';
+    save.closest('label').hidden=true;save.checked=false;
+    at('wake-info').textContent='本机唤醒待命时不调用模型；唤醒后使用已授权的原生会话，30 秒空闲回待命。';
+    box.querySelector('p.vp-note:last-child').textContent='收起面板不会关麦；隐藏窗口默认关麦，但已经提交的原生任务继续。';
+  }
+  const chooser=dshModels&&!native?g.VoxPurpleDshChooser?.mount(box,{modelWake:wakeWord&&!privateOnly?event=>start(event,true,true):null,openJournal,privateOnly}):null;
   const mode=document.createElement('select'),modeInfo=document.createElement('small');
-  if(chooser){
+  if(chooser||native){
     const label=document.createElement('label');
     label.append('语音交互模式 ',mode);
     mode.add(new Option('经典模式','classic'));
-    mode.add(new Option('自然全双工（实验性）','natural'));
+    if(!privateOnly)mode.add(new Option('自然全双工（实验性）','natural'));
     modeInfo.setAttribute('role','status');
     mode.onchange=()=>{
-      modeInfo.textContent=mode.value==='natural'?'手动开麦时启用。需要本机增强组件，缺少时沿用经典模式。':'';
+      modeInfo.textContent=mode.value==='natural'?(native?'手动开麦或授权唤醒后启用。':'手动开麦时启用。')+'需要本机增强组件，缺少时沿用经典模式。':'';
     };
     at('config').append(label,modeInfo);
+    if(native){mode.value='natural';mode.onchange();}
   }
+  if(privateOnly){box.querySelector('h2').textContent='私有单轮语音';at('wake').hidden=true;at('config').open=true;}
   if(noKeyTest){
     box.dataset.flavor='test';
     box.querySelector('h2').textContent='无 Key 测试版 · 非大模型';
@@ -97,7 +107,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     run.fence=run.turn;stopAudio(run);
     if(!send(run,{t:'interrupt',turn:run.turn}))stop('语音连接已断开。',true);
   });
-  at('wake').hidden=at('wake-info').hidden=!wakeWord||modelOnly;
+  at('wake').hidden=at('wake-info').hidden=!wakeWord||modelOnly&&!native;
   // Compact display only: the transcript, playback and native journal keep
   // the original text. Never accumulate earlier turns in the white panel.
   function preview(value,limit=2){
@@ -118,6 +128,17 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     snapshot=Object.freeze({state,turn:run?.turn||0,listening:!!run?.stream,
       paused:!!run?.paused,level:0,caption:run?snapshot.caption:'',at:performance.now(),...changes});
     for(const fn of observers)try{fn(snapshot)}catch{}
+    if(native){
+      const a=run?.nativeSnapshot,active=!!run,mic=!!run?.stream?.getAudioTracks().some(t=>t.readyState==='live'&&t.enabled&&!t.muted);
+      native.onSnapshot?.(Object.freeze({
+        state:active?(run.paused?'paused':state):'idle',active,micActive:mic,paused:!!(run?.paused||a?.paused),
+        wakeEnabled:!!run?.wake,userSpeaking:mic&&a?.userSpeaking===true,
+        assistantSpeaking:active&&!!run.sources.size&&!run.paused,thinking:active&&a?.thinking===true,
+        inputLevel:mic?(a?.inputVolume??0):0,outputLevel:active&&!!run.sources.size&&!run.paused?(run.outputMeter??0):0,
+        turnId:active?(a?.turn??run.turn):null,sessionId:run?.boundSessionId??native.sessionId?.()??null,
+        error:state==='error'||phase==='error'?'voice-error':null
+      }),active&&run.sources.size&&!run.paused?snapshot.caption:'');
+    }
   }
   function paint(next,line,run=current){
     phase=next;
@@ -131,7 +152,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     at('start').hidden=!!run;
     at('stop').hidden=!run||(run.wake&&!['awoken','modelWait','cue','modelReady','listening','capture','thinking','speaking'].includes(next));
     at('stop').textContent=run?.wake?'结束本轮':'结束语音';
-    at('wake').hidden=!wakeWord||!!run&&!run.wake||modelOnly&&!run?.wake;
+    at('wake').hidden=!wakeWord||!!run&&!run.wake||modelOnly&&!native&&!run?.wake;
     at('wake').textContent=run?.wake?'关闭唤醒并关麦':'启用本地唤醒';
     at('interrupt').hidden=!run||!['speaking','thinking'].includes(next);
     key.disabled=save.disabled=!!run;
@@ -169,7 +190,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     pairBox.hidden=true;pairBox.replaceChildren();delete pairBox.dataset.id;
   }
   function showPair(run,m){
-    if(!run.epoch||run.wake||m.turn!==run.turn||typeof m.id!=='string'||
+    if(!run.epoch||(run.wake&&!run.cloudWake)||m.turn!==run.turn||typeof m.id!=='string'||
       !Array.isArray(m.parts)||m.parts.length!==2||
       !m.parts.every(x=>typeof x==='string'&&x.trim()&&Array.from(x).length<=2000))return;
     clearPairBox();pairBox.dataset.id=m.id;
@@ -254,7 +275,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
       if(run.context && run.context.state!=='closed')run.context.close().catch(()=>{});
       run.output?.close().catch(()=>{});
       if(run.socket){
-        try{if(run.socket.readyState===1)run.socket.send(JSON.stringify(run.epoch?{t:'stop',epoch:run.epoch}:{t:'stop'}))}catch{}
+        try{if(run.socket.readyState===1)run.socket.send(JSON.stringify(run.epoch?{t:run.native?'detach':'stop',epoch:run.epoch}:{t:run.native?'detach':'stop'}))}catch{}
         try{run.socket.close()}catch{}
       }
     }
@@ -281,7 +302,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     run.pendingQuestion=run.pendingStep=run.pendingPiece=run.pendingAck=null;
     run.pendingMore=false;run.workReplay=null;unwatchWork?.();unwatchWork=null;
     if(run.animation)cancelAnimationFrame(run.animation);
-    run.animation=0;run.next=0;run.finished=null;
+    run.animation=0;run.next=0;run.finished=null;run.outputMeter=0;
     onMouth(0);
   }
   function send(run,value){
@@ -390,16 +411,28 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     standby(run,true);
     if(!send(run,{t:'sleep'}))stop('唤醒连接已结束，麦克风已关闭。',true);
   }
+  function reportOutput(run,level){
+    if(!run.native)return;
+    const now=performance.now();run.outputMeter=level;
+    if(!run.epoch||now-(run.lastMeterAt??-Infinity)<100)return;
+    run.lastMeterAt=now;
+    send(run,{t:'voice-level',turn:run.turn,playbackId:run.playbackId??0,
+      micActive:!!run.stream?.getAudioTracks().some(t=>t.readyState==='live'&&t.enabled&&!t.muted),outputVolume:level});
+  }
+  function readOutput(run){
+    if(!run.analyser||!run.sources.size||run.paused)return 0;
+    const pcm=run.sharedMeter??=new Uint8Array(run.analyser.fftSize);
+    run.analyser.getByteTimeDomainData(pcm);
+    let sq=0;for(const sample of pcm)sq+=((sample-128)/128)**2;
+    return Math.min(1,Math.sqrt(sq/pcm.length));
+  }
   function mouth(run){
     if(run.animation||!run.analyser)return;
-    const pcm=new Uint8Array(run.analyser.fftSize);
     function sample(){
       run.animation=0;
-      if(current!==run||!run.sources.size){onMouth(0);return}
-      run.analyser.getByteTimeDomainData(pcm);
-      let sq=0;for(const sample of pcm)sq+=((sample-128)/128)**2;
-      const level=run.paused?0:Math.min(1,Math.max(0,(Math.sqrt(sq/pcm.length)-.01)*5));
-      onMouth(level);
+      if(current!==run||!run.sources.size){onMouth(0);if(current===run)reportOutput(run,0);return}
+      const rms=readOutput(run),level=Math.min(1,Math.max(0,(rms-.01)*5));
+      reportOutput(run,rms);onMouth(level);
       if(observers.size)signalVoice(run.paused?'paused':'speaking',run,{level});
       run.animation=requestAnimationFrame(sample);
     }
@@ -506,7 +539,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
         permissions:navigator.permissions,wake:run.wake,
       });
       if(current!==run)return;
-      if(run.output||box.closest('.vox-purple')?.querySelector('[data-renderer="live2d"]')){
+      if(native||run.output||box.closest('.vox-purple')?.querySelector('[data-renderer="live2d"]')){
         const out=run.output||audio;
         run.analyser=out.createAnalyser();
         run.analyser.fftSize=256;
@@ -518,6 +551,13 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
       run.capture.connect(run.input).connect(run.muted).connect(audio.destination);
       run.input.port.onmessage=({data})=>{
         if(current!==run||run.socket.readyState!==1||!run.releaseMediaGuards?.fresh())return;
+        if(run.native&&(document.hidden||!run.sources.size||run.paused)){
+          // rAF is suspended when hidden. The capture clock uses the same analyser.
+          const now=performance.now();
+          if(now-(run.lastMeterAt??-Infinity)>=100){
+            reportOutput(run,readOutput(run));signalVoice(snapshot.state,run);
+          }
+        }
         if(run.cue){
           if(data?.t==='cue-resumed'&&run.cue.resuming&&data.id===run.cue.id)cueFinished(run,run.cue);
           return;
@@ -535,8 +575,8 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     }
   }
   async function start(event,wake=false,cloudWake=false,manualTicket){
-    if(disposed||current||!event.isTrusted||wake&&!wakeWord||cloudWake&&(!wake||!chooser))return;
-    if(modelOnly&&(!chooser||wake&&!cloudWake)){
+    if(disposed||current||!event.isTrusted||wake&&!wakeWord||cloudWake&&(!wake||!chooser&&!native))return;
+    if(modelOnly&&(!chooser&&!native||wake&&!cloudWake)){
       paint('error','正式版需要先选择 DSH 模型。',null);return;
     }
     if(window.top!==window||!g.isSecureContext||!navigator.mediaDevices?.getUserMedia||
@@ -545,15 +585,16 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     }
     let secret=wake||localTest?'':key.value;key.value='';
     if(wake&&!cloudWake)chooser?.end();
-    const selection=cloudWake?chooser?.wakePayload(event):!wake?chooser?.manualPayload(event,manualTicket,
+    const selection=native?native.authorize?.(event,wake):cloudWake?chooser?.wakePayload(event):!wake?chooser?.manualPayload(event,manualTicket,
       (nextEvent,ticket)=>{void start(nextEvent,false,false,ticket)}):null;
     if(selection?.pending)return;
     if(selection?.error){
       paint('error',selection.error,null);return;
     }
-    if(cloudWake&&(selection?.mode!=='model'||selection.consent!==true)){
+    if((native||cloudWake)&&(!['model','native'].includes(selection?.mode)||selection.consent!==true)){
       paint('error','请先选择 DSH 模型并确认授权。',null);return;
     }
+    if(privateOnly&&(selection?.memory===true||selection?.journal===true)){paint('error','私有单轮不能保存原生会话。请重新确认。',null);return;}
     if((selection?.memory===true)!==(selection?.journal===true)||
       selection?.memory===true&&selection.historyScope!=='voice-only-v1'){
       paint('error','请重新确认连续对话和 DSH 记录。',null);return;
@@ -563,12 +604,12 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     const memory=selection?.memory===true;
     const history=!wake&&!dshModels&&save.checked;
     const workManual=!wake&&selection?.mode==='model'&&canSpeakWork?.()===true;
-    const wire=selection?{...(workManual?{workManual:true}:{}),...(pendingQueue?.canResume()?{pendingResume:true}:{}),mode:selection.mode,provider:selection.provider,model:selection.model,consent:selection.consent,...(memory?{memory:true,journal:true,historyScope:selection.historyScope}:{})}:null;
-    const run=current={wake,cloudWake,memory,rememberManual,workManual,route:selection?.mode==='model'?{provider:selection.provider,model:selection.model}:null,cue:null,cueId:0,context:null,socket:null,turn:0,fence:-1,next:0,sources:new Set(),animation:0,finished:null};
+    const wire=native?{mode:'native',sessionId:selection.sessionId??null,consent:true,duplex:mode.value,...(selection.viewLease?{viewLease:selection.viewLease}:{})}:selection?{...(workManual?{workManual:true}:{}),...(pendingQueue?.canResume()?{pendingResume:true}:{}),mode:selection.mode,provider:selection.provider,model:selection.model,consent:selection.consent,...(memory?{memory:true,journal:true,historyScope:selection.historyScope}:{})}:null;
+    const run=current={native:!!native,boundSessionId:native?selection.sessionId??null:null,wake,cloudWake,memory,rememberManual,workManual,route:selection?.mode==='model'?{provider:selection.provider,model:selection.model}:null,cue:null,cueId:0,context:null,socket:null,turn:0,fence:-1,next:0,sources:new Set(),animation:0,finished:null};
     paint('starting',cloudWake?'正在准备模型唤醒；待命只在本机处理。':wake?'正在准备本机唤醒；不会使用 DSH 模型。':'正在连接本机语音服务…',run);
     try{
       run.context=new (g.AudioContext||g.webkitAudioContext)({latencyHint:'interactive'});
-      if(!wake&&chooser&&mode.value==='natural'){
+      if((!wake&&chooser||native)&&mode.value==='natural'){
         try{
           run.output=new (g.AudioContext||g.webkitAudioContext)({latencyHint:'interactive'});
           wire.duplex='natural';
@@ -581,7 +622,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
       run.pending=setTimeout(()=>{if(current===run)stop('等待本机语音服务超时，已取消。',true)},47000);
       ws.addEventListener('open',()=>{
         const cue=wake&&wakeClips.length===3?{cue:true}:{};
-        if(current===run)send(run,wake?(cloudWake?{t:'arm',protocol:purpleWire.version,...wire,...cue}:{t:'arm',protocol:purpleWire.version,...cue}):chooser?{t:'start',protocol:purpleWire.version,history,...wire}:{t:'start',protocol:purpleWire.version,key:secret,history});
+        if(current===run)send(run,wake?(cloudWake?{t:'arm',protocol:purpleWire.version,...wire,...cue}:{t:'arm',protocol:purpleWire.version,...cue}):native?{t:'start',protocol:purpleWire.version,...wire}:chooser?{t:'start',protocol:purpleWire.version,history,...wire}:{t:'start',protocol:purpleWire.version,key:secret,history});
         secret='';
       },{once:true});
       ws.addEventListener('close',()=>{secret='';if(current===run)stop('本机语音连接已关闭，麦克风已关闭。',true)});
@@ -597,6 +638,18 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
             run.epoch=m.epoch;return;
           }
           if(run.epoch&&m.epoch!==run.epoch)return;
+          if(run.native&&m.t==='native-bound'){
+            if(!run.epoch||typeof m.sessionId!=='string'||!m.sessionId||m.sessionId.length>180)return stop('绑定会话无效，麦克风已关闭。',true);
+            if(run.boundSessionId!==null&&run.boundSessionId!==m.sessionId)return stop('绑定会话发生变化，麦克风已关闭。',true);
+            run.boundSessionId=m.sessionId;native.onBound?.(m.sessionId);signalVoice(snapshot.state,run);return;
+          }
+          if(run.native&&m.t==='voice-snapshot'){
+            if(!run.epoch||!m.snapshot||typeof m.snapshot!=='object')return;
+            run.nativeSnapshot=m.snapshot;signalVoice(snapshot.state,run);return;
+          }
+          if(m.t==='vad'&&run.epoch&&typeof m.active==='boolean'){
+            if(run.native)signalVoice(snapshot.state,run);return;
+          }
           if(m.t==='duplex-mode'){
             if(event.isTrusted&&run.epoch){
               modeInfo.textContent=m.mode==='natural'?'自然全双工已启用。':'增强组件不可用，本次使用经典模式。';
@@ -702,7 +755,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
             run.pending=setTimeout(()=>{if(current===run)stop('未在 30 秒内确认麦克风，已取消。')},30000);
             void microphone(run);return;
           }
-          if(m.t==='error'){keepFailedSpeech(run,m.code);stop(errors[m.code]||'本机语音出错，麦克风已关闭。',true,m.code);return}
+          if(m.t==='error'){keepFailedSpeech(run,m.code);stop((m.code==='voice-view-conflict'?'独立桌宠在其他窗口运行，请回到它的语音控制窗口或关闭后重试。':errors[m.code])||'本机语音出错，麦克风已关闭。',true,m.code);return}
           if(!Number.isSafeInteger(m.turn)||m.turn<run.turn)return;
           if(m.t==='capture'&&m.turn>run.turn){
             if(run.epoch&&(!Number.isSafeInteger(m.captureId)||m.captureId<=(run.captureId||0)))return;
@@ -808,6 +861,7 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
   at('wake').onclick=event=>{
     if(!event.isTrusted)return;
     if(current?.wake)stop('唤醒已关闭，麦克风已释放。');
+    else if(!current&&native)void start(event,true,true);
     else if(!current&&!modelOnly)void start(event,true);
   };
   at('stop').onclick=()=>{if(current?.wake)sleep(current);else stop()};
@@ -816,13 +870,18 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
     run.fence=run.turn;stopAudio(run);
     if(!send(run,{t:'interrupt',turn:run.turn}))stop('语音连接已断开。',true);
   };
-  const inactive=()=>{if(document.hidden){if(current)stop('离开窗口，麦克风已关闭。');else chooser?.end()}};
+  const inactive=()=>{if(document.hidden){if(current?.native&&native.backgroundAllowed?.()===true)return;if(current)stop('离开窗口，麦克风已关闭。');else chooser?.end()}};
   document.addEventListener('visibilitychange',inactive);
   const onFreeze=()=>{if(current)stop('系统暂停，麦克风已关闭。');};
   document.addEventListener('freeze',onFreeze);g.addEventListener('pagehide',onFreeze);
   return {
+    startNative(event,wake,duplex){
+      if(!native||disposed||current||!event?.isTrusted||!['classic','natural'].includes(duplex))return;
+      mode.value=duplex;mode.onchange?.();return start(event,wake===true,wake===true);
+    },
     stop(){if(current)stop();else chooser?.end()},
-    collapse(){if(current?.wake)sleep(current);else if(current)stop();else chooser?.end()},
+    collapse(){if(native)return;if(current?.wake)sleep(current);else if(current)stop();else chooser?.end()},
+    interrupt(){at('interrupt').onclick()},
     disableWake(){if(current?.wake)stop('唤醒已关闭，麦克风已释放。')},
     routeChanged(next){
       if(failedSpeech&&(!next||next.provider!==failedSpeech.provider||next.model!==failedSpeech.model))clearFailedSpeech();

@@ -2,6 +2,7 @@ import {CompanionBridge, CompanionBridgeError, turnCompleted} from './src/bridge
 import {VoiceTurnController} from './src/voice-turn.js';
 import {turnCompletion} from './src/turn-completion.js';
 import {installVoiceHost} from './src/voice-host.js';
+import {installDesktopPetControl} from './src/desktop-pet-control.js';
 
 export const inject = ['sessionController', 'agents', 'agentPresets', 'llm'];
 
@@ -32,10 +33,11 @@ export function apply(ctx, config = {}) {
   if (config.voice?.enabled !== false && typeof ctx.inject === 'function') {
     ctx.inject(['webServer','llm','sessionQuery','storageDomain','workspaceRegistry'], (voiceCtx) => {
       voiceCtx.effect(() => {
-        let host;
+        let host,pet;
         try {
           host = installVoiceHost(voiceCtx, {
             bridge,
+            admitVoice:message=>pet?.admitVoice?.(message)??!message?.viewLease,
             turnMs: Number.isFinite(config.voice?.turnMs) ? config.voice.turnMs : undefined,
           });
         } catch (error) {
@@ -46,7 +48,8 @@ export function apply(ctx, config = {}) {
           console.warn('[vox-companion] voice host not started:', error?.message ?? error);
           return () => {};
         }
-        return () => host.dispose();
+        try{pet=installDesktopPetControl(voiceCtx,{voiceActive:host.activeVoice,detachVoice:host.detachViewLease})}catch{}
+        return () => {pet?.dispose();host.dispose()};
       });
     });
   }
@@ -66,7 +69,7 @@ export function apply(ctx, config = {}) {
             const created = await bridge.createConversation();
             lastConversationId = created.sessionId;
           }
-          const result = await bridge.ask({sessionId: lastConversationId, text, signal});
+          const result = await bridge.ask({sessionId: lastConversationId, text, signal,cancelOnAbort:true});
           if (!turnCompleted(result)) {
             return {kind: 'error', text: `小紫这一轮没有完成（${result.endReason?.kind ?? 'unknown'}）。`};
           }
@@ -74,7 +77,7 @@ export function apply(ctx, config = {}) {
         } catch (error) {
           if (error?.code === 'SESSION_UNAVAILABLE') lastConversationId = null;
           if (signal?.aborted && lastConversationId) {
-            await bridge.cancel(lastConversationId).catch(() => {});
+            // Only the request-owned AbortSignal can cancel.
             return {kind: 'error', text: '已取消小紫的这一轮回答。'};
           }
           return {kind: 'error', text: error?.message ?? String(error)};

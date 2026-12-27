@@ -3,5 +3,6 @@
   "duplexHome": "D:/VoxLocal/natural-duplex",
   "renderAssets": "D:/VoxLocal/ui-media",
   "speechStream": "live",
-  "completionCue": "bell"
+  "completionCue": "bell",
+  "desktopPet": {"enabled": false}
 }

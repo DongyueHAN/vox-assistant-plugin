@@ -20,31 +20,51 @@ function assistantText(event) {
   return messageText(event?.data?.message);
 }
 
+const validSessionId = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u.test(id);
+// These sources can represent an independent initiating request, rather
+// than the ordinary host context that DSH renders as a user/message.
+const externalInput=source=>!source?.kind||['user','retry','schedule','webhook','team-message','agent-message','coordinator','goal'].includes(source.kind);
+function assertCurrent(signal, isCurrent) {
+  if (signal?.aborted) throw new CompanionBridgeError('ABORTED', 'the native voice request was aborted');
+  if (isCurrent && isCurrent() !== true) throw new CompanionBridgeError('BINDING_CHANGED', 'the native voice binding is no longer current');
+}
+
 /**
- * The only path from Xiaozhi's UI/voice transport into DSH's native Agent.
- * It never calls ctx.llm and refuses sessions outside the companion preset.
+ * Reuse a selected ordinary native Session, or keep the independent entry
+ * pinned to its companion preset. Neither path replaces the native Loop.
  */
 export class CompanionBridge {
   constructor(ctx, {presetId = 'vox-companion', timeoutMs = 120_000} = {}) {
     this.ctx = ctx;
     this.presetId = presetId;
     this.timeoutMs = timeoutMs;
-    this.inFlight = new Set();
+    this.inFlight = new Map();
   }
 
-  async _resolve(sessionId) {
-    const result = await this.ctx.sessionController.resolveAgent(sessionId);
-    if (result?.error) {
-      throw new CompanionBridgeError('SESSION_UNAVAILABLE', result.error.message ?? String(result.error));
-    }
-    const agent = result?.agent ?? this.ctx.agents.get(sessionId);
-    if (!agent) throw new CompanionBridgeError('SESSION_UNAVAILABLE', `session ${sessionId} has no live agent`);
-    const composed = this.ctx.agentPresets?.composedPreset?.(agent.ctx) ??
-      agent.session?.header?.agentPreset ?? null;
-    if (composed !== this.presetId) {
-      throw new CompanionBridgeError('WRONG_PRESET', `session ${sessionId} is not a ${this.presetId} conversation`);
-    }
+  _checkAgent(agent, sessionId, bound) {
+    if (!agent || String(agent.id) !== sessionId || String(agent.session?.id) !== sessionId ||
+        this.ctx.agents.get(sessionId) !== agent) throw new CompanionBridgeError('SESSION_UNAVAILABLE', 'native Session is unavailable');
+    const header=agent.session?.header;
+    const composed=this.ctx.agentPresets?.composedPreset?.(agent.ctx)??header?.agentPreset??null;
+    if (bound ? (!header || header.parentSession || header.parentSessionId || header.origin==='subagent' || !['standard','chat',this.presetId].includes(composed)) : composed!==this.presetId)
+      throw new CompanionBridgeError('WRONG_PRESET','the native Session cannot use this companion entry');
     return agent;
+  }
+
+  async _resolve(sessionId, {bound=false,signal,isCurrent}={}) {
+    assertCurrent(signal,isCurrent);
+    if(bound&&!validSessionId(sessionId))throw new CompanionBridgeError('INVALID_SESSION','invalid native Session ID');
+    let result;
+    try { result=await this.ctx.sessionController.resolveAgent(sessionId); }
+    catch { throw new CompanionBridgeError('SESSION_UNAVAILABLE','native Session is unavailable'); }
+    assertCurrent(signal,isCurrent);
+    if(result?.error)throw new CompanionBridgeError('SESSION_UNAVAILABLE','native Session is unavailable');
+    return this._checkAgent(result?.agent??this.ctx.agents.get(sessionId),sessionId,bound);
+  }
+
+  async bindConversation({sessionId,signal,isCurrent}) {
+    await this._resolve(sessionId,{bound:true,signal,isCurrent});
+    return {sessionId};
   }
 
   async createConversation({route, unique} = {}) {
@@ -61,12 +81,14 @@ export class CompanionBridge {
     return {sessionId, agentPreset: created.agentPreset ?? this.presetId};
   }
 
-  async sendText({sessionId, text, requestId = `vox-${randomUUID()}`, mode = 'queue', signal}) {
+  async sendText({sessionId, text, requestId = `vox-${randomUUID()}`, mode = 'queue', signal, bound=false, isCurrent, admittedAgent}) {
     if (typeof text !== 'string' || text.trim().length === 0) {
       throw new CompanionBridgeError('INVALID_INPUT', 'text must be non-empty');
     }
-    const agent = await this._resolve(sessionId);
-    if (agent.status !== 'idle') {
+    const agent = admittedAgent ?? await this._resolve(sessionId,{bound,signal,isCurrent});
+    assertCurrent(signal,isCurrent);
+    this._checkAgent(agent,sessionId,bound);
+    if (agent.status !== 'idle' || (bound && (agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length))) {
       throw new CompanionBridgeError('BUSY', 'the companion session is already running a turn; cancel it before sending');
     }
     if (mode !== 'queue' && mode !== 'steer') {
@@ -83,15 +105,12 @@ export class CompanionBridge {
   }
 
   async cancel(sessionId) {
-    const agent = this.ctx.agents.get(sessionId);
-    if (!agent) return {accepted:false};
-    const composed=this.ctx.agentPresets?.composedPreset?.(agent.ctx)??agent.session?.header?.agentPreset??null;
-    if(composed!==this.presetId) throw new CompanionBridgeError('WRONG_PRESET','cannot cancel unrelated native agent');
-    const result = await this.ctx.sessionController.cancel({sessionId});
-    return {accepted: result?.accepted !== false};
+    // A Session ID alone is not authority to cancel another native request.
+    const flight=this.inFlight.get(sessionId);
+    return flight&&!flight.bound?flight.cancelOwned():{accepted:false};
   }
 
-  _waitForTurnEnd(agent, {startSeq, timeoutMs, signal, ownsTurn, preview, onCommitted}) {
+  _waitForTurnEnd(agent, {startSeq, timeoutMs, signal, ownsTurn, preview, onCommitted, isCurrent, mixedTurn}) {
     return new Promise((resolve, reject) => {
       let settled = false;
       const offs = [];
@@ -116,13 +135,15 @@ export class CompanionBridge {
       signal?.addEventListener('abort', onAbort, {once: true});
       if (preview) offs.push(this.ctx.on('agent/assistant-stream', ({agent:subject,frame}) => {
         if (settled || signal?.aborted || subject !== agent || this.ctx.agents.get(agent.id) !== agent) return;
-        try { preview.frame(frame); } catch (error) { finish(reject,error); }
+        try { assertCurrent(signal,isCurrent); preview.frame(frame); } catch (error) { finish(reject,error); }
       }));
       offs.push(this.ctx.on('session/event', (session, event) => {
         if (String(session.id) !== String(agent.id) || event.seq <= startSeq) return;
-        if (settled || signal?.aborted || !['assistant/attempt','assistant/message','turn/end'].includes(event.type)) return;
-        if (!ownsTurn(event.data?.turn)) return;
+        if (settled || signal?.aborted || this.ctx.agents.get(agent.id)!==agent) return;
         try {
+          assertCurrent(signal,isCurrent);
+          if(mixedTurn())throw new CompanionBridgeError('MIXED_TURN','another input joined the native turn; speech detached');
+          if(!['assistant/attempt','assistant/message','turn/end'].includes(event.type)||!ownsTurn(event.data?.turn))return;
           if (event.type === 'assistant/attempt') preview?.failed(event.data.turn,event.data.step);
           if (event.type === 'assistant/message') onCommitted?.(event);
           if (event.type === 'turn/end') finish(resolve,event);
@@ -136,10 +157,11 @@ export class CompanionBridge {
    * Durable text is the result. Optional live speech is strictly request-bound;
    * a retry or replacement can retract only speech not yet sent to the worker.
    */
-  async ask({sessionId, text, timeoutMs = this.timeoutMs, signal, requestId = randomUUID(), onText, liveSpeech = false, onRetract, historyContext, waitForIdle = false, cancelOnAbort = false}) {
+  async ask({sessionId, text, timeoutMs = this.timeoutMs, signal, requestId = randomUUID(), onText, liveSpeech = false, onRetract, historyContext, waitForIdle = false, cancelOnAbort = false, bound=false, isCurrent}) {
     if (this.inFlight.has(sessionId)) throw new CompanionBridgeError('BUSY', 'companion bridge turn already in progress');
-    this.inFlight.add(sessionId);
-    let agent, submitted, ended, offHistory, ownerRunIsActive=()=>false;
+    const flight={bound,cancelOwned:async()=>({accepted:false})};
+    this.inFlight.set(sessionId,flight);
+    let agent, submitted, ended, offHistory, admission;
     const localAbort = new AbortController();
     const waitSignal = signal ? AbortSignal.any([signal, localAbort.signal]) : localAbort.signal;
     let spoken = '';
@@ -151,7 +173,8 @@ export class CompanionBridge {
       spoken='';
     };
     const emit = (full) => {
-      if (!onText || waitSignal.aborted || full === spoken) return;
+      assertCurrent(waitSignal,isCurrent);
+      if (!onText || full === spoken) return;
       if (!full.startsWith(spoken)) retract();
       if (!full) return;
       const suffix = full.slice(spoken.length);
@@ -159,56 +182,77 @@ export class CompanionBridge {
       if (suffix) onText(suffix, full);
     };
     try {
-      if (signal?.aborted) throw new CompanionBridgeError('ABORTED', 'companion turn was aborted');
-      agent = await this._resolve(sessionId);
-      if (agent.status !== 'idle') throw new CompanionBridgeError('BUSY', 'the companion session is already running a turn; cancel it before sending');
+      assertCurrent(waitSignal,isCurrent);
+      agent = await this._resolve(sessionId,{bound,signal:waitSignal,isCurrent});
+      if (agent.status !== 'idle' || (bound && (agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length))) throw new CompanionBridgeError('BUSY','the native Session already has active or queued work');
+      if(bound&&historyContext)throw new CompanionBridgeError('INVALID_INPUT','a bound native Session owns its history');
       const startSeq = agent.session.snapshotEvents().at(-1)?.seq ?? -1;
       if (historyContext) {
         if (!agent.ctx?.systemPrompt?.context) throw new CompanionBridgeError('HISTORY_UNAVAILABLE','native scoped history context unavailable');
         offHistory=agent.ctx.systemPrompt.context({name:'vox-acknowledged-history',order:800,
           text:historyContext,interpolate:false});
       }
-      let ownedTurn;
-      // user/message has no turn field on RC.5; associate it with its durable turn/start.
-      const ownsTurn = turn => {
-        if (!Number.isSafeInteger(turn)) return false;
-        if (ownedTurn !== undefined) return turn === ownedTurn;
-        let cursor;
-        for (const row of agent.session.snapshotEvents()) {
-          if (row.seq <= startSeq) continue;
-          if (row.type === 'turn/start') cursor=row.data.turn;
-          if (row.type !== 'user/message') continue;
-          const source=row.data?.message?.source ?? row.data?.source;
-          if (source?.kind === 'user' && source.rpcId === requestId) {
-            ownedTurn=row.data?.turn ?? cursor;
-            return ownedTurn === turn;
+      // Read durable ownership, including steering input admitted after our
+      // turn began. A mixed turn can neither be spoken nor cancelled by us.
+      const membership=()=>{
+        const turns=new Map();let current;
+        for(const row of agent.session.snapshotEvents()){
+          if(row.seq<=startSeq)continue;
+          if(row.type==='turn/start'){current=row.data?.turn;turns.set(current,{ours:false,foreign:false})}
+          if(row.type==='user/message'){
+            const entry=turns.get(row.data?.turn??current),source=row.data?.message?.source??row.data?.source;
+            if(entry){
+              if(source?.kind==='user'&&source.rpcId===requestId)entry.ours=true;
+              else if(externalInput(source))entry.foreign=true;
+              // DSH persists host-generated runtime-context, skill-catalog
+              // and time-context as user/message too; they are not another
+              // client's human input and must not mark the turn mixed.
+            }
           }
+          if(row.type==='turn/end'&&row.data?.turn===current)current=undefined;
         }
-        return false;
+        return {turns,current};
       };
-      ownerRunIsActive = () => {
-        let current;
-        for (const row of agent.session.snapshotEvents()) {
-          if (row.seq <= startSeq) continue;
-          if (row.type === 'turn/start') current=row.data?.turn;
-          if (row.type === 'turn/end' && row.data?.turn === current) current=undefined;
+      const ownsTurn=turn=>{const entry=membership().turns.get(turn);return Number.isSafeInteger(turn)&&entry?.ours===true&&!entry.foreign};
+      const mixedTurn=()=>[...membership().turns.values()].some(entry=>entry.ours&&entry.foreign);
+      let cancelled=false;
+      flight.cancelOwned=async()=>{
+        if(cancelled||this.ctx.agents.get(sessionId)!==agent)return {accepted:false};
+        // If a racing web input reached the native admission queue first,
+        // remove only our still-pending exact native message on explicit stop.
+        // This does not cancel/clear that client's active or queued work.
+        const pending=[...(agent.inbox?.nextTurn??[]),...(agent.inbox?.nextStep??[])].find(m=>m?.source?.kind==='user'&&m.source.rpcId===requestId);
+        if(pending&&typeof this.ctx.sessionController.updateQueue==='function'){
+          try{
+            this._checkAgent(agent,sessionId,bound);
+            const removed=await this.ctx.sessionController.updateQueue({sessionId,itemId:pending.id,action:{kind:'remove'}});
+            if(removed?.accepted===true){cancelled=true;return {accepted:true}}
+          }catch{}
         }
-        return ownsTurn(current);
+        if(agent.status!=='running'||this.ctx.agents.get(sessionId)!==agent)return {accepted:false};
+        const {current,turns}=membership(),entry=turns.get(current);
+        if(!Number.isSafeInteger(current)||!entry?.ours||entry.foreign||agent.inbox?.nextStep?.some(m=>externalInput(m?.source)&&m?.source?.rpcId!==requestId))return {accepted:false};
+        // Both supported native controllers cancel synchronously at admission,
+        // preserve inbox, and have no intervening await after the ownership check.
+        this._checkAgent(agent,sessionId,bound);cancelled=true;
+        const result=await this.ctx.sessionController.cancel({sessionId});
+        return {accepted:result?.accepted!==false};
       };
       const preview = liveSpeech && onText ? makeSpeechPreview({ownsTurn,publish:emit,retract}) : null;
       ended = this._waitForTurnEnd(agent, {
-        startSeq, timeoutMs, signal: waitSignal, ownsTurn, preview,
+        startSeq, timeoutMs, signal: waitSignal, ownsTurn, preview, isCurrent, mixedTurn,
         onCommitted(event) {
           if (isAnswer(event)) emit(assistantText(event));
           else preview?.failed(event.data.turn,event.data.step);
         },
       });
       ended.catch(() => {});
-      const admission=this.sendText({sessionId, text, requestId, signal: waitSignal});
+      admission=this.sendText({sessionId,text,requestId,signal:waitSignal,bound,isCurrent,admittedAgent:agent});
       // Surface cancellation/timeout while a controller is still awaiting admission.
       // A successful turn/end must still wait for the admission receipt.
       submitted=await Promise.race([admission,ended.then(()=>admission)]);
       const end = await ended;
+      assertCurrent(waitSignal,isCurrent);
       const events = agent.session.snapshotEvents().filter((event) => event.seq > startSeq);
       const turn = end.data?.turn;
       let startAt = 0;
@@ -221,25 +265,31 @@ export class CompanionBridge {
       const segment = events.filter((event) => event.seq >= startAt && event.seq <= end.seq);
       const ids = segment.filter(event => event.type === 'user/message')
         .map(event => event.data?.message?.source?.rpcId ?? event.data?.source?.rpcId).filter(Boolean);
-      if (!ids.includes(requestId)) throw new CompanionBridgeError('WRONG_TURN', 'native turn did not belong to this request');
+      if (!ids.includes(requestId) || !ownsTurn(turn)) throw new CompanionBridgeError('WRONG_TURN', 'native turn did not belong to this request');
       const texts = segment.filter(event => event.type === 'assistant/message' && isAnswer(event))
         .map(assistantText).filter(Boolean);
       const textResult = texts.at(-1) ?? '';
       if (end.data?.reason?.kind === 'completed') emit(textResult);
-      if (waitForIdle) await agent.whenIdle?.();
+      // A shared native Session may begin unrelated queued work after our
+      // turn/end; do not await its quiescence.
+      if (waitForIdle&&!bound) await agent.whenIdle?.();
+      assertCurrent(waitSignal,isCurrent);
       return {text: textResult, turn, endReason: end.data?.reason ?? null,
         throughSeq: end.seq, requestId: submitted.requestId};
     } catch (error) {
       localAbort.abort();
       await ended?.catch(() => {});
-      if (cancelOnAbort && agent?.status === 'running' && this.ctx.agents.get(sessionId) === agent && ownerRunIsActive()) {
-        await this.cancel(sessionId).catch(() => {});
-        // Cancellation must not leave audio teardown indefinitely blocked by
-        // a broken adapter. Native Agent still owns its own cleanup.
-        let timer;
-        try {
-          await Promise.race([Promise.resolve(agent.whenIdle?.()),new Promise(resolve=>{timer=setTimeout(resolve,2000)})]);
-        } finally { clearTimeout(timer); }
+      const shouldCancel=typeof cancelOnAbort==='function'?cancelOnAbort(signal?.reason,error):cancelOnAbort;
+      if(shouldCancel && error?.code!=='MIXED_TURN'){
+        // A late admission receipt must not give authority over a different
+        // native request. Recheck exact durable ownership at settlement.
+        const receipt=await flight.cancelOwned().catch(()=>({accepted:false}));
+        if(!receipt.accepted)admission?.then(()=>flight.cancelOwned()).catch(()=>{});
+        if(receipt.accepted&&!bound){
+          let timer;
+          try{await Promise.race([Promise.resolve(agent.whenIdle?.()),new Promise(resolve=>{timer=setTimeout(resolve,2000)})])}
+          finally{clearTimeout(timer)}
+        }
       }
       throw error;
     } finally {

@@ -9,18 +9,18 @@ function dailyVoiceSocket(win,location){
     !root.port||root.username||root.password||root.pathname!=='/'||root.search||root.hash)return null;
   root.protocol=root.protocol==='https:'?'wss:':'ws:';
   return path=>{
-    if(path!=='/dsh-purple-live/v1/call')throw Error('Unexpected voice route');
+    if(!['/dsh-purple-live/v1/call','/dsh-purple-live/v1/pet-control'].includes(path))throw Error('Unexpected voice route');
     return new win.WebSocket(new URL(path,root).href);
   };
 }
-function mountVoxDesktop(bridge,onPending,pendingChannel){
+function mountVoxDesktop(bridge,onPending,pendingChannel,nativeUI){
   const theme=document.createElement('style');
   theme.textContent=widgetStyle;
   document.head.appendChild(theme);
   let instance;
   try{
     const openSocket=dailyVoiceSocket(window,location);
-    const liveVoice=openSocket?{localTest:true,dshModels:true,wakeWord:true,modelOnly:true,openSocket,pendingChannel,openJournal:bridge.openJournal}:undefined;
+    const liveVoice=openSocket?{localTest:true,dshModels:true,wakeWord:true,modelOnly:true,openSocket,pendingChannel,openJournal:bridge.openJournal,native:nativeUI?.native}:undefined;
     instance=window.VoxPurpleWidget.mount({container:document.documentElement,avatarOptions:dailyPortraitOptions,bridge,dockTop:true,liveVoice,onPending});
     if(!liveVoice){
       // Keep reminders and workspace; do not present fixed playback as voice.
@@ -49,11 +49,8 @@ window.__ModuleLoader__.load({
     if(hasJournal)inject.push('slots','layout');
     function apply(ctx) {
       const workbench=hasJournal?createPurpleWorkbenchChannel():null;
-      if(hasJournal){
-        registerJournalTab(ctx,require);
-        registerPurpleVoiceSidebar(ctx,require,workbench);
-        registerPurpleWorkbench(ctx,require,workbench);
-      }
+      const nativeUI=hasJournal?createNativeVoicePanel(ctx,require):null;
+      // Windows uses native conversation seats and read-only old record settings.
       ctx.effect(() => {
         const list = ctx.sessions.list;
         const statuses = ctx.uiSession.sessionStatus;
@@ -478,10 +475,12 @@ window.__ModuleLoader__.load({
           const retained=rows??(last?.phase==='unverified'?last.sessions:[]);
           return new Set(retained.filter(row=>watches.get(row.id)?.permission.getSnapshot()===true).map(row=>row.id));
         });
-        const unmount=desktop?.(bridge,workbench?.publish,workbench);
+        nativeUI?.connect(bridge);
+        const unmount=desktop?.(bridge,workbench?.publish,workbench,nativeUI);
         if (!desktop) window.__voxPurpleInstance?.connectReminders(bridge);
         return () => {
           stopped=true;
+          nativeUI?.dispose();
           workbench?.bind(null);
           unmount?.();
           if (pollTimer !== null) clearInterval(pollTimer);

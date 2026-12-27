@@ -14,11 +14,11 @@ export function options(home=process.env.VOX_DUPLEX_HOME){
 }
 
 // One instance per native ASR process. No shared state across wake/epoch resets.
-export function duplexWorker(start, config, receive, fault, options, context=()=>({})){
+export function duplexWorker(start, config, receive, fault, options, context=()=>({}),spawnProcess=spawn){
   const {python,worker,models}=options;
   let watchdog;
   let proc,failed=false,closed=false,ready=false,boot,latest=0,active=0,sealed=false;
-  let vote=null,carry='',nativeReady,delivered=false,hits=0;
+  let vote=null,carry='',nativeReady,delivered=false,hits=0,replayEnd=0;
   const pending=new Map();
 
   function release(){
@@ -72,7 +72,12 @@ export function duplexWorker(start, config, receive, fault, options, context=()=
     if(hits===2)receive({t:'hint'});
 
     if(!e.quietMs)vote=null;
-    if(pending.size>=12||proc.stdin.writableLength>32768)return fallback('backlog');
+    // A single authorized wake startup can replay at most 250 native 32ms
+    // frames. This never extends the existing vote deadline or permits an
+    // unbounded live backlog behind replay.
+    const replaying=pending.keys().next().value<=replayEnd||latest<=replayEnd;
+    if(!proc?.stdin||pending.size>=262||proc.stdin.writableLength>1048576||
+       (replaying?latest-replayEnd>12:pending.size>=12||proc.stdin.writableLength>32768))return fallback('backlog');
     pending.set(latest,{time:performance.now(),id:e.senseId});
     try{proc.stdin.write(JSON.stringify(e)+'\n')}catch{fallback('pipe')}
   },fault);
@@ -84,7 +89,7 @@ export function duplexWorker(start, config, receive, fault, options, context=()=
   watchdog.unref();
   boot=setTimeout(()=>fallback('startup-timeout'),10000);
   try{
-    proc=spawn(python,['-I','-B','-u','-X','utf8',worker,models],{
+    proc=spawnProcess(python,['-I','-B','-u','-X','utf8',worker,models],{
       windowsHide:true,stdio:['pipe','pipe','ignore'],env:{SystemRoot,WINDIR,TEMP,TMP,
         PATH:join(SystemRoot,'System32'),OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1'}});
     proc.on('error',()=>fallback('spawn'));
@@ -107,6 +112,13 @@ export function duplexWorker(start, config, receive, fault, options, context=()=
   return {
     send(packet){
       if(failed)return native.send(packet);
+      if(packet.t==='replay'){
+        const n=typeof packet.pcm==='string'?Buffer.byteLength(packet.pcm,'base64')/1024:NaN;
+        if(replayEnd||latest||!Number.isSafeInteger(n)||n<1||n>250){
+          fallback('invalid-replay');return false;
+        }
+        replayEnd=n;
+      }
       return native.send({...packet,duplex:'natural',preview:options.smart&&!!(packet.playing||context().generating),generating:!!context().generating,
         submit:vote});
     },

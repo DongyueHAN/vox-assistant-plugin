@@ -52,8 +52,8 @@ function requireEnabled(value){
  * an authenticated owner peer; the settings page is not a trust boundary.
  */
 export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sessionCatalog,
-  sessionControls,setSource,setReceiver,listListeners,effectiveGrants,chatTools,migration,dismissMigration,assistantRequired}) {
-  const grants=()=>historyAccess?.list()??[];
+  sessionControls,setSource,setReceiver,listListeners,effectiveGrants,chatTools,migration,dismissMigration,assistantRequired,historyPolicy}) {
+  const grants=()=>historyPolicy?[]:historyAccess?.list()??[];
   // The v6 scope set is fixed; checking a polling/mutation request must
   // not enumerate every memory, clone evidence or compile a preview.
   const validScopes=[PERSONAL_SCOPE];
@@ -62,7 +62,7 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sess
     // Structural rows survive an unavailable source and must stay revocable.
     let authorizations=grants(),grantsMetadataUnavailable=false,effectiveKeys;
     const key=g=>JSON.stringify([g.scope,g.sourceId]);
-    if(effectiveGrants){
+    if(effectiveGrants&&!historyPolicy){
       try {
         const derived=await effectiveGrants(signal);
         signal?.throwIfAborted();
@@ -109,13 +109,19 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sess
       const requirements=new Map(authorizations.map(g=>[g.sourceId,g.assistantRequired]));
       catalogState.grantAvailability=catalogState.grantAvailability.map(g=>({...g,assistantRequired:requirements.get(g.sourceId)??!!assistantRequired(g.sourceId)}));
     }
-    return {...current,scopeMigration:migration?.()??null,grants:authorizations,wipeCounts,model:organizer?.target()??null,grantsMetadataUnavailable,...catalogState};
+    return {...current,scopeMigration:migration?.()??null,grants:authorizations,wipeCounts,model:organizer?.target()??null,grantsMetadataUnavailable,...catalogState,
+      ...(historyPolicy?{historyPolicy:historyPolicy.read(),legacyGrantCount:historyAccess?.all?.().length??0}:{})};
   }
   async function action(payload,signal) {
     if (!payload || typeof payload !== 'object') {
       throw new MemoryError('INVALID_INPUT', 'action payload must be an object');
     }
     const type = payload.type;
+    if(historyPolicy&&['set-source','grant-history','revoke-history','rename-listeners'].includes(type))throw new MemoryError('NOT_SUPPORTED','逐会话来源授权已停用。请在小紫记忆配置中管理全局历史检索。');
+    if(type==='set-history-policy'){
+      if(!historyPolicy)throw new MemoryError('UNAVAILABLE','全局历史授权不可用。');
+      return historyPolicy.change({enabled:requireEnabled(payload.enabled),confirm:payload.confirm,expectedRevision:payload.expectedRevision},signal);
+    }
     if(type==='configure-chat-tools'){
       if(!chatTools)throw new MemoryError('UNAVAILABLE','原生对话检索配置服务不可用。');
       if(payload.confirm!==true)throw new MemoryError('CONFIRMATION_REQUIRED','请在核对当前原生对话工具配置后明确确认本次修改。');
@@ -226,6 +232,7 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sess
     }
     try {
       if (endpoint === 'state') return {ok:true,value:await ownerState(signal)};
+      if(endpoint==='history-policy'){if(!historyPolicy)throw new MemoryError('UNAVAILABLE','全局历史授权不可用。');return {ok:true,value:historyPolicy.read()};}
       if(endpoint==='chat-tools-status'){
         if(!chatTools)throw new MemoryError('UNAVAILABLE','原生对话检索配置服务不可用。');
         return {ok:true,value:await chatTools.status(signal)};
@@ -235,11 +242,13 @@ export function createMemoryAdmin({engine,historyAccess,organizer,bindScope,sess
         return {ok:true,value:await sessionControls(requireSessionId(payload?.sessionId),signal)};
       }
       if(endpoint==='list-listeners'){
+        if(historyPolicy)throw new MemoryError('NOT_SUPPORTED','小紫监听已并入全局历史检索设置。');
         if(!listListeners)throw new MemoryError('UNAVAILABLE','监听会话分区不可用。');
         return {ok:true,value:await listListeners(signal)};
       }
       if(endpoint==='session-catalog'){
         if(!sessionCatalog)throw new MemoryError('UNAVAILABLE','宿主会话列表不可用；仍可手动填写完整会话 ID。');
+        if(historyPolicy&&payload?.purpose==='history')throw new MemoryError('NOT_SUPPORTED','逐会话历史来源列表已停用。');
         const scope=requireScope(payload?.scope,validScopes);
         return {ok:true,value:await sessionCatalog.list({scope,purpose:payload.purpose,query:payload.query??'',bindings:await engine.listBindings(),grants:grants()},signal)};
       }
