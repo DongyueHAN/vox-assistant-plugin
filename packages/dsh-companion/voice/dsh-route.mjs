@@ -219,7 +219,7 @@ function routes(llm,clock=Date.now,catalogTimeoutMs=9000){
 }
 
 export function registerDshModelHost(webServer,llm,{mediaConfig=localMediaConfig,clock,catalogTimeoutMs=9000,voiceOptions={},journal,nativeReply,localMedia,
-  typedLeaseMs=15000,typedLeaseMax=16,typedLeaseClock=()=>performance.now()}={}){
+  typedLeaseMs=15000,typedLeaseMax=16,typedLeaseClock=()=>performance.now(),admitVoice}={}){
   const table=routes(llm,clock,catalogTimeoutMs),stop=[],typedAttempts=new Map(),typedLeases=new Map();
   const attemptKey=randomBytes(32);
   const leaseWindow=Number.isSafeInteger(typedLeaseMs)&&typedLeaseMs>0?Math.min(typedLeaseMs,15000):15000;
@@ -443,19 +443,54 @@ export function registerDshModelHost(webServer,llm,{mediaConfig=localMediaConfig
       if(query.size!==1||value.length!==1)throw Error('dsh-route');
       json(res,200,{models:await table.models(value[0])});
     });
+    // Optional view-exclusive control lease. It is not a model/session
+    // authorization and is consumed only by local trusted host code.
+    // Give admission only the minimal control metadata, never keys/routes.
+    function admissionFor(message){
+      const claim=Object.freeze({t:message.t,mode:message.mode,consent:message.consent,
+        ...(Object.hasOwn(message,'viewLease')?{viewLease:message.viewLease}:{})});
+      return ()=>{
+        if(typeof admitVoice!=='function')return true;
+        try{
+          const admitted=admitVoice(claim);
+          // This is a synchronous pre-worker decision. An accidental async
+          // checker must never produce a default-allow while it is pending.
+          if(admitted&&typeof admitted.then==='function'){void Promise.resolve(admitted).catch(()=>{});return false}
+          return admitted!==false;
+        }catch{return false}
+      };
+    }
+    const denied=()=>({health:()=> 'voice-view-conflict',wakeHealth:()=> 'voice-view-conflict'});
+    function nativeConfig(message){
+      // Called only by the authenticated, same-origin owner voice socket.
+      // The socket owns the binding lifetime; the native Bridge separately
+      // confirms actual availability/permission and uses the session's own route.
+      if(message.consent!==true||typeof nativeReply!=='function')return {health:()=> 'dsh-consent',wakeHealth:()=> 'dsh-consent'};
+      if(!(message.sessionId===null||typeof message.sessionId==='string'&&/^[a-zA-Z0-9_-]{1,160}$/u.test(message.sessionId)))
+        return {health:()=> 'dsh-route',wakeHealth:()=> 'dsh-route'};
+      return {...mediaConfig(),nativeMode:true,requestedSessionId:message.sessionId,
+        ...(Object.hasOwn(message,'viewLease')?{viewLease:message.viewLease}:{}),
+        model:'DSH',singleTurn:true,memory:true,journal:null};
+    }
     const voice=registerVoiceHost(webServer,{
       ...voiceOptions,
       configureWake(message){
+        const checkAdmission=admissionFor(message);
+        if(!checkAdmission())return denied();
+        if(message.mode==='native')return {...nativeConfig(message),checkAdmission};
         if(message.mode==='model'){
           if(message.consent!==true)return {wakeHealth:()=> 'dsh-consent'};
           const {selection,error}=table.select(message.provider,message.model);
           if(error)return {wakeHealth:()=>error};
-          return {...mediaConfig(),route:selection,model:selection.model,
+          return {...mediaConfig(),route:selection,model:selection.model,checkAdmission,
             routeActive:()=>table.active(selection),singleTurn:true,memory:message.memory===true,journal:message.journal===true?journal:null,privacyWork:privateWorkIntent};
         }
         return {wakeHealth:()=> 'dsh-model-required'};
       },
       configureSession(message){
+        const checkAdmission=admissionFor(message);
+        if(!checkAdmission())return denied();
+        if(message.mode==='native')return {...nativeConfig(message),checkAdmission};
         if(Object.hasOwn(message,'key'))return {health:()=> 'dsh-route'};
         if(message.mode!=='model')return {health:()=> 'dsh-model-required'};
         if(message.consent!==true)return {health:()=> 'dsh-consent'};
@@ -464,9 +499,13 @@ export function registerDshModelHost(webServer,llm,{mediaConfig=localMediaConfig
         // authorized text turn, not during setup or standby.
         const {selection,error}=table.select(message.provider,message.model);
         if(error)return {health:()=>error};
-        return {...mediaConfig(),model:selection.model,route:selection,singleTurn:true,memory:message.memory===true,journal:message.journal===true?journal:null,privacyWork:privateWorkIntent};
+        return {...mediaConfig(),model:selection.model,route:selection,checkAdmission,singleTurn:true,memory:message.memory===true,journal:message.journal===true?journal:null,privacyWork:privateWorkIntent};
       },
       reply(config,history,signal,write,exchanges){
+        if(config.nativeSession){
+          if(typeof nativeReply!=='function'||!config.nativeSession.isCurrent())throw Error('dsh-route');
+          return nativeReply(config,history,signal,write,[],'voice');
+        }
         if(!config.route)throw Error('dsh-route');
         if(!table.active(config.route))throw Error('dsh-route-provider');
         // The explicitly selected private mode must not create a durable native
@@ -477,7 +516,7 @@ export function registerDshModelHost(webServer,llm,{mediaConfig=localMediaConfig
       }
     });
     stop.push(voice.dispose);
-    return {dispose:close,refresh(){
+    return {dispose:close,activeVoice:voice.service.active,detachViewLease:voice.service.detachViewLease,readVoiceSnapshot:voice.service.readVoiceSnapshot,subscribeVoiceSnapshot:voice.service.subscribeVoiceSnapshot,refresh(){
       // DSH supplies no affected provider or registration identity here. A
       // replacement can keep the same public provider ID and label.
       table.expire();typedLeases.clear();typedFlight?.controller.abort();voice.service.revokeModelRoute();

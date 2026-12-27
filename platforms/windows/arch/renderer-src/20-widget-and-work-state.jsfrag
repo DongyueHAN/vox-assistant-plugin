@@ -288,6 +288,7 @@ function mount({container=document.body,openWebSocket=hostSocket,avatarOptions, 
      dock();
    };
  }
+ liveVoice?.native?.attach({live,host:voiceBox,widget:shell,open:()=>show(true),close:()=>show(false),mouth:value=>avatar?.setMouth(value)});
  return {dispose,shell,connectReminders,open:()=>show(true),snapshot:gate.snapshot,voice:()=>live?.snapshot(),
    useVoicePortal,voiceRouteChanged:next=>live?.routeChanged(next),voiceCatalogue:(provider,models)=>live?.catalogueReady(provider,models)}
 }
@@ -422,7 +423,7 @@ function loadSaved(){
   }catch{}
   return null;
 }
-function mount(box,{modelWake,openJournal}={}){
+function mount(box,{modelWake,openJournal,privateOnly=false}={}){
   const settings=box.querySelector('[data-live=config]');
   const recordRow=document.createElement('div');recordRow.className='vp-record-brief';
   recordRow.innerHTML=[
@@ -457,7 +458,8 @@ function mount(box,{modelWake,openJournal}={}){
   box.querySelector('h2').textContent='DSH 模型语音';
   box.querySelector('[data-live=main]').textContent='开口聊就好。这里看字幕，完整问答在「小紫语音」。';
   const footer=box.querySelector('p.vp-note:last-child');
-  footer.textContent='收起时手动语音关麦，模型唤醒继续在本机待命。';
+  if(privateOnly){recordRow.querySelector('.vp-record-head').hidden=true;section.querySelector('p').textContent='仅此轮语音使用所选模型，不创建原生会话或保存记录。';box.querySelector('[data-live=main]').textContent='选择模型，确认后说一句话。';}
+  footer.textContent=privateOnly?'单轮回应完成或离开设置即关麦，不保存会话。':'收起时手动语音关麦，模型唤醒继续在本机待命。';
   const at=k=>box.querySelector('[data-dsh-voice='+k+']');
   const summary=at('current-model');
   const provider=at('provider'),model=at('model'),status=at('status');

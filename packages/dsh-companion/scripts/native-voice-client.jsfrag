@@ -1,0 +1,104 @@
+
+/* Windows native voice controls. Only the existing local audio controller owns media. */
+function createNativeVoicePanel(ctx,require) {
+  const React=require('react'),h=React.createElement,{useState,useEffect}=React;
+  const canId=id=>typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,179}$/u.test(id);
+  const empty=()=>Object.freeze({state:'idle',active:false,micActive:false,userSpeaking:false,assistantSpeaking:false,thinking:false,paused:false,wakeEnabled:false,inputLevel:0,outputLevel:0,turnId:null,sessionId:null,error:null});
+  let bound=null,selected=null,nextIsNew=false,instance,ctrl,box,shell,consent,background,identity,info,petButton,petVisible=false,petHealthy=false,petSocket=null,last=empty(),dead=false,scopeOff,captionOpt,caption='',lastSentAt=-Infinity,lastSemantic='',lastPetState='',viewLease=null;
+  const listeners=new Set();
+  function publish(next=last){const prior=last;last=next;const semantic=JSON.stringify([last.state,last.active,last.micActive,last.userSpeaking,last.assistantSpeaking,last.thinking,last.paused,last.wakeEnabled,last.turnId,last.sessionId,last.error,petVisible,petHealthy,captionOpt?.checked,caption]);const now=performance.now();const changed=semantic!==lastSemantic;if(!changed&&now-lastSentAt<100)return;lastSemantic=semantic;lastSentAt=now;for(const fn of listeners)try{fn(last)}catch{};if(identity)identity.textContent=bound?'已绑定原生会话 · '+bound.slice(-12):nextIsNew?'下一轮创建原生小紫会话':'尚未选择会话';if(info)info.textContent=last.micActive?(last.userSpeaking&&last.assistantSpeaking?'正在同时说话':last.userSpeaking?'正在听':last.assistantSpeaking?'正在播报':'麦克风已开启'):(last.active?'正在连接语音':'麦克风已关闭');if(background)background.disabled=!petVisible||!petHealthy;if(petButton)petButton.textContent=petVisible?'关闭独立桌宠':'打开独立桌宠'; const launch=shell?.querySelector('.vp-launch');if(launch){launch.hidden=petVisible;launch.style.display=petVisible?'none':'';}
+    // Existing embedded avatar and external pet are views of the very same state.
+    if(last.active){shell?.setAttribute('data-phase',last.assistantSpeaking?'speaking':last.thinking?'thinking':'listening');instance?.nativeMouth?.(last.outputLevel);}
+    else{shell?.setAttribute('data-phase','idle');instance?.nativeMouth?.(0);}
+    if(petSocket?.readyState===1){try{const view=JSON.stringify({t:'state',snapshot:{...last,...(captionOpt?.checked&&last.assistantSpeaking&&caption?{petCaptionEnabled:true,caption}: {})}});if(view!==lastPetState){lastPetState=view;petSocket.send(view)}}catch{}}
+  }
+  function stopVoice(){caption='';ctrl?.stop();if(consent)consent.checked=false;}
+  function choose(id,allowNew=false){if(!canId(id)&&!(allowNew&&id===null))return false;const next=canId(id)?id:null;if(bound!==next||nextIsNew!==allowNew){stopVoice();bound=next;nextIsNew=allowNew; if(background)background.checked=false;publish({...empty(),sessionId:bound});}return true;}
+  function lostPet(){const was=petVisible||petHealthy||background?.checked;petVisible=false;petHealthy=false;lastPetState='';viewLease=null;caption='';if(background)background.checked=false;if(was)stopVoice();publish()}
+  function openPet(e){if(!e?.isTrusted||dead)return;if(petVisible||petSocket){petSocket?.close();petSocket=null;lostPet();return}
+    const open=dailyVoiceSocket(window,location);if(!open)return;
+    lastPetState='';if(petButton)petButton.dataset.status='connecting';let ws;try{ws=petSocket=open('/dsh-purple-live/v1/pet-control')}catch{lostPet();return}
+    ws.addEventListener('open',()=>{if(petSocket!==ws)return;if(petButton)petButton.dataset.status='starting';ws.send(JSON.stringify({t:'start-pet'}));publish()});
+    ws.addEventListener('message',e=>{if(petSocket!==ws||typeof e.data!=='string'||e.data.length>4096)return;try{const m=JSON.parse(e.data);
+      if(m.t==='pet-status'){if(petButton)petButton.dataset.status=m.reason&&/^[a-z-]{1,40}$/u.test(m.reason)?m.reason:m.visible?'visible':'not-visible';const was=petVisible||petHealthy;petHealthy=m.healthy===true;petVisible=m.visible===true;viewLease=petVisible&&/^[a-f0-9-]{36}$/u.test(m.viewLease??'')?m.viewLease:null;if(!petVisible||!petHealthy){if(was)stopVoice();if(background)background.checked=false;}publish();if(m.reason&&info){info.textContent=m.reason==='voice-active'?'请先结束其他窗口的语音，再打开独立桌宠。':m.reason==='pet-stopping'?'桌宠正在退出，请稍等再手动打开。':'桌宠未启动：请检查本机 Electron 配置。';petSocket=null;try{ws.close()}catch{}}return}
+      if(m.t!=='action')return;
+      if(m.action==='stop-voice')stopVoice();
+      else if(m.action==='interrupt')ctrl?.interrupt();
+      else if(m.action==='open-session'){if(bound)ctx.uiWorkspace.openSession(bound)}
+      else if(['open-settings','start-voice'].includes(m.action)){instance?.open();if(bound)ctx.uiWorkspace.openSession(bound)}
+      // A desktop action never opens a microphone: only the local trusted
+      // consent checkbox and start/wake gesture can do that.
+    }catch{}});
+    ws.addEventListener('close',()=>{if(petSocket===ws){petSocket=null;lostPet()}});
+    ws.addEventListener('error',()=>{if(petSocket===ws){if(petButton)petButton.dataset.status='connection-error';petSocket=null;try{ws.close()}catch{};lostPet()}});
+  }
+  const native={
+    sessionId:()=>bound,
+    authorize(event,wake){
+      if(dead||!event?.isTrusted||!consent?.checked||(!bound&&!nextIsNew))return {error:'请先明确选择原生会话并勾选语音授权。'};
+      if(document.hidden&&!(petVisible&&petHealthy&&background?.checked))return {error:'此窗口已隐藏，不能在后台开启麦克风。'};
+      return {mode:'native',sessionId:bound,consent:true,...(viewLease?{viewLease}:{})};
+    },
+    onSnapshot(s,text){if(last.sessionId!==s.sessionId||last.turnId!==s.turnId)caption='';caption=captionOpt?.checked&&petVisible&&s.assistantSpeaking?Array.from(String(text??'').replace(/[\u0000-\u001f\u007f]/gu,' ').trim()).slice(0,60).join(''):'';publish(s)},
+    onBound(id){if(!canId(id)||(bound&&bound!==id)){stopVoice();return}const created=!bound;bound=id;nextIsNew=false;publish({...last,sessionId:id});if(created)ctx.uiWorkspace.openSession(id)},
+    backgroundAllowed:()=>petVisible&&petHealthy&&background?.checked===true,
+    attach({live,host,widget,open,close,mouth}){
+      ctrl=live;box=host;shell=widget;instance={open,close,nativeMouth:mouth};
+      // No second model picker: the native bound session owns provider/preset.
+      const bar=document.createElement('section');bar.className='vp-native-settings';
+      bar.innerHTML='<strong>原生会话语音</strong><small data-nv="id"></small><div class="vp-native-row"><button type="button" data-nv="bind">绑定当前会话</button><button type="button" data-nv="new">新建原生小紫会话</button></div><label><input type="checkbox" data-nv="accept"> 授权本次麦克风及转写（原生会话保存对话；仅转写交给所选模型）</label><div role="status" data-nv="status"></div><div class="vp-native-row"><button type="button" data-nv="stop">关麦（已提交任务继续）</button><button type="button" data-nv="pet">打开独立桌宠</button></div><label><input type="checkbox" data-nv="background" disabled> 独立桌宠可见时允许隐藏窗口继续收音</label><label><input type="checkbox" data-nv="caption"> 桌宠显示本轮正在播报的短字幕</label>';
+      host.prepend(bar);const q=k=>bar.querySelector('[data-nv="'+k+'"]');identity=q('id');info=q('status');consent=q('accept');background=q('background');petButton=q('pet');captionOpt=q('caption');captionOpt.onchange=e=>{if(!e.isTrusted)captionOpt.checked=false;if(!captionOpt.checked)caption='';publish()};
+      q('bind').onclick=e=>{if(e.isTrusted&&selected)choose(selected)};
+      q('new').onclick=e=>{if(e.isTrusted)choose(null,true)};
+      q('stop').onclick=e=>{if(e.isTrusted)stopVoice()};
+      consent.onchange=e=>{if(e.isTrusted&&!consent.checked)stopVoice()};
+      background.onchange=e=>{if(!e.isTrusted||!petVisible||!petHealthy)background.checked=false};
+      petButton.onclick=openPet;
+      const css=document.createElement('style');css.textContent='.vp-native-settings{display:grid;gap:8px;padding:8px 0 10px;border-bottom:1px solid var(--line,#8886)}.vp-native-settings small{overflow-wrap:anywhere}.vp-native-row{display:flex;flex-wrap:wrap;gap:6px}.vp-native-settings button{font:inherit;padding:4px 8px;border:1px solid #8886;border-radius:5px;color:inherit;background:transparent}.vp-native-settings label{display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.5}.vp-native-settings input[type=checkbox]{appearance:auto!important;inline-size:15px!important;block-size:15px!important;width:15px!important;height:15px!important;min-width:15px!important;opacity:1!important;position:static!important;margin:2px 0 0!important;accent-color:#745db2}.vp-native-settings [role=status]{font-size:12px}.vox-native-seat{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.vox-native-seat button{border:1px solid #8887;border-radius:5px;padding:4px 8px;background:transparent;color:inherit;font:inherit}.vox-native-seat button[aria-pressed=true]{border-color:#9173e2}.vox-native-seat button:disabled{opacity:.5}';
+      bar.append(css);publish();
+    }
+  };
+  function registerSeat(props){
+    const id=props.sessionId;const [s,set]=useState(last);
+    useEffect(()=>{listeners.add(set);set(last);return()=>listeners.delete(set)},[]);
+    if(!canId(id))return null;
+    const isBound=s.sessionId===id;
+    return h('div',{className:'vox-native-seat','data-vox-native-voice':'true'},h('button',{type:'button','aria-label':'绑定原生会话语音','data-vox-session-id':id,'aria-pressed':isBound,onClick:e=>{if(e.isTrusted&&!dead&&choose(id))instance?.open()}},isBound&&s.micActive?'紫 · 语音收音中':isBound?'紫 · 语音 已绑定':'紫 · 语音'),s.active?h('button',{type:'button','aria-label':'关闭小紫麦克风',onClick:e=>{if(e.isTrusted)stopVoice()}},'关麦'):null);
+  }
+  for(const name of ['conversation.hero.options','conversation.session.header.utilities'])ctx.slots.inject(name,()=>ctx.slots.register({name,id:'vox-native-voice-controls',order:76},registerSeat));
+  // Legacy pairs may have no nativeId. Preserve exact old text read-only, using
+  // the same authenticated page API. No auto-copy, edit, model call or mic.
+  function OldHistory(){
+    const [page,setPage]=useState(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false);
+    const ref=React.useRef(null);
+    useEffect(()=>()=>ref.current?.abort(),[]);
+    async function load(before=null){
+      ref.current?.abort();const c=ref.current=new AbortController();setBusy(true);setErr('');
+      try{const u=new URL('/dsh-purple-live/v1/dsh/history',location.href);if(before)u.searchParams.set('before',before);const response=await fetch(u,{credentials:'same-origin',redirect:'error',cache:'no-store',signal:c.signal});if(!response.ok)throw Error();const p=await response.json();if(!Array.isArray(p?.rows)||p.rows.length>24||!p.rows.every(x=>typeof x.key==='string'&&typeof x.user==='string'&&typeof x.assistant==='string'))throw Error();if(!c.signal.aborted)setPage(p)}
+      catch{if(!c.signal.aborted)setErr('旧记录暂不可读；原数据未修改。')}
+      finally{if(!c.signal.aborted)setBusy(false)}
+    }
+    return h('section',{style:{display:'grid',gap:8,minWidth:0}},h('h3',null,'旧小紫语音记录（只读）'),h('p',null,'新语音直接保存在所绑定的原生会话。旧独立记录无原生会话 ID 的仍在这里查看。'),
+      h('button',{type:'button',disabled:busy,onClick:e=>{if(e.isTrusted)load()}},'读取最近旧记录'),err?h('p',{role:'alert'},err):null,
+      page?.legacyUnavailable?h('p',{role:'status'},'旧原生记录源暂不可用。'):null,
+      page?.nativeSessionId&&page.migration?.status!=='archived'?h('button',{type:'button',onClick:e=>{if(e.isTrusted)ctx.uiWorkspace.openSession(page.nativeSessionId)}},'打开原生来源会话'):null,
+      ...(page?.rows??[]).map(row=>h('details',{key:row.key,style:{overflowWrap:'anywhere'}},h('summary',null,new Date(row.time).toLocaleString()+' · '+(row.source==='voice'?'语音':'文字')),h('p',{style:{whiteSpace:'pre-wrap'}},row.user),h('p',{style:{whiteSpace:'pre-wrap'}},row.assistant))),
+      page?.before?h('button',{type:'button',disabled:busy,onClick:e=>{if(e.isTrusted)load(page.before)}},'更早的记录'):null)
+  }
+  function PrivateSingleTurn(){
+    const [show,setShow]=useState(false),[notice,setNotice]=useState('');
+    const host=React.useRef(null);
+    useEffect(()=>{
+      if(!show||!host.current)return;
+      const node=host.current,socket=dailyVoiceSocket(window,location);if(!socket){setNotice('当前窗口无法使用本地安全语音连接。');return}
+      const live=window.VoxPurpleLive.mount(node,{openSocket:socket,localTest:true,dshModels:true,modelOnly:true,wakeWord:false,privateOnly:true});
+      return()=>{live.dispose();node.replaceChildren()};
+    },[show]);
+    return h('section',{style:{display:'grid',gap:8}},h('h3',null,'可选：私有单轮语音'),h('p',null,'单独明确确认，只将本句转写交给所选模型，不创建 DSH Session、不使用 Vox Memory、不保存语音历史、不自动唤醒。模型服务仍按自身规则处理文本。'),
+      h('button',{type:'button',onClick:e=>{if(!e.isTrusted)return;if(!show&&(last.active||petVisible)){setNotice('先结束原生语音并关闭独立桌宠再使用这个例外。');return}setNotice('');setShow(x=>!x)}},show?'退出私有单轮并关麦':'打开私有单轮设置'),
+      notice?h('p',{role:'status'},notice):null,
+      show?h('div',{className:'vp-live vox-private-single-turn',ref:host,style:{display:'grid',gap:8,width:'100%'}}):null);
+  }
+  ctx.slots.inject('settings.section',()=>ctx.slots.register({name:'settings.section',id:'vox-native-voice-settings',order:78,label:()=> '小紫语音'},()=>h('div',{style:{display:'grid',gap:20}},h(OldHistory),h(PrivateSingleTurn))));
+  return {native,connect(bridge){scopeOff=bridge.subscribe(s=>{selected=canId(s.activeId)?s.activeId:null;if(bound&&s.phase==='ready'&&!s.sessions.some(r=>r.id===bound)){stopVoice();bound=null;nextIsNew=false;publish(empty())}})},dispose(){dead=true;scopeOff?.();petSocket?.close();petSocket=null;ctrl?.stop();listeners.clear()}};
+}

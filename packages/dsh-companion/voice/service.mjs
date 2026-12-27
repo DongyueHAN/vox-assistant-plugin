@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {createVoiceSnapshot,pcmInputVolume} from '../src/voice-snapshot.js';
 
 import {parsePurpleSpokenAction} from './pending-intent.mjs';
 import {wire,writePcmHeader} from './wire-contract.mjs';
@@ -66,10 +67,11 @@ function reject(socket,status){
 // closed instead of silently starting a second, legacy agent loop.
 const missingNativeReply=async()=>{throw Error('dsh-route')};
 export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
-  PURPLE_MODEL_KEY:key,PURPLE_MODEL_URL:'https://api.deepseek.com',PURPLE_MODEL:'deepseek-flash'}:process.env),startWorker=pipeWorker,createHistory=textHistory,reply=missingNativeReply,configureSession,configureWake,
+  PURPLE_MODEL_KEY:key,PURPLE_MODEL_URL:'https://api.deepseek.com',PURPLE_MODEL:'deepseek-flash'}:process.env),startWorker=pipeWorker,createHistory=textHistory,reply=missingNativeReply,configureSession,configureWake,validateNativeSession,duplexOptions=options,startDuplex=duplexWorker,
   pendingQueryMs=2500,startupMs=45000,beatMs=10000,turnMs=30000,ttsMs=35000,maxMs=45*60000,wakeQuietMs=30000,wakeCooldownMs=900,modelGateMs=12000,modelGateFrames=12,wakeCueMaxMs=2800,localCueDecisionMs=1800}={}){
   const wss=new WebSocketServer({noServer:true,maxPayload:4096,perMessageDeflate:false});
   let owner=null,disposed=false;
+  const voiceSnapshot=createVoiceSnapshot();
   const later=(fn,n,repeat=false)=>{const timer=(repeat?setInterval:setTimeout)(fn,n);timer.unref?.();return timer};
 
   function upgrade(req,socket,head,peer){
@@ -84,6 +86,88 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     let duplex=null,requested=false;
     let protocol=0;const epoch=randomUUID();
     let captureId=0,playbackId=0;
+    let vadActive=false,micActive=false,micAllowed=true,inputVolume=0,outputVolume=0,confirmedNativeId=null,snapshotError=null;
+    let micTimer,outputTimer,stopSnapshot=()=>{},lastLevelAt=-Infinity,validation=null;
+    const detachReason=Object.freeze({code:'VOICE_DETACHED'});
+    const nativeId=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,160}$/u.test(value);
+    const nativeBound=()=>!!config?.nativeSession;
+    const viewLeaseOk=m=>!Object.hasOwn(m,'viewLease')||typeof m.viewLease==='string'&&/^[a-f0-9-]{36}$/u.test(m.viewLease);
+    const nativeFields=(m,fields)=>fields.length===(Object.hasOwn(m,'viewLease')?5:4)&&fields.every(k=>['t','mode','consent','sessionId','viewLease'].includes(k))&&Object.hasOwn(m,'sessionId')&&viewLeaseOk(m);
+    const admitted=()=>!config?.checkAdmission||config.checkAdmission()!==false;
+    function bindNative(){
+      if(!config?.nativeMode)return true;
+      const current=config;
+      const binding={sessionId:current.requestedSessionId,isCurrent:()=>!closed&&config===current,
+        onCreated(id){
+          if(closed||config!==current||!nativeId(id)||binding.sessionId!==null&&binding.sessionId!==id)return false;
+          binding.sessionId=id;
+          if(confirmedNativeId!==id){confirmedNativeId=id;send('native-bound',{sessionId:id})}
+          return !closed&&config===current;
+        }};
+      current.nativeSession=binding;return true;
+    }
+    async function verifyNativeBeforeMic(){
+      const current=config?.nativeSession;
+      if(!current)return false;
+      // Explicit null is a consented future new native Session, not a resolver
+      // request. It is minted by the Bridge on the first admitted utterance.
+      if(current.sessionId===null)return true;
+      if(typeof validateNativeSession!=='function'){fail('dsh-route');return false}
+      const expected=current.sessionId,ctrl=new AbortController();
+      validation=ctrl;
+      const timer=later(()=>{if(validation===ctrl)fail('dsh-route')},startupMs);
+      try{
+        const verified=await validateNativeSession(expected,ctrl.signal,current.isCurrent);
+        if(closed||ctrl.signal.aborted||config?.nativeSession!==current)return false;
+        if(!admitted()){fail('voice-view-conflict');return false}
+        if(verified?.sessionId!==expected||!current.onCreated(expected)){fail('dsh-route');return false}
+        return !closed&&!ctrl.signal.aborted&&current.isCurrent();
+      }catch{if(!closed)fail('dsh-route');return false}
+      finally{clearTimeout(timer);if(validation===ctrl)validation=null}
+    }
+    function syncSnapshot(){
+      const audio=activity?.hasAudio?activity:playing;
+      const paused=!!audio&&!!barge.current?.soft;
+      const mode=closed?'off':wake!=='off'?'wake':receivedStart?'manual':'off';
+      const phase=closed?(snapshotError?'error':'off'):snapshotError?'error':
+        wake==='standby'?'standby':!ready||['arming','warming','rearming'].includes(wake)?'starting':
+        paused?'paused':audio?'speaking':activity&&!activity.modelDone?'thinking':'listening';
+      if(!audio||paused){outputVolume=0;clearTimeout(outputTimer)}
+      voiceSnapshot.update({connected:!closed,epoch,mode,wake,duplex:duplex?'natural':'classic',phase,
+        turn,captureId,playbackId:audio?.playbackId??activity?.playbackId??playbackId,sessionId:confirmedNativeId,
+        micActive,userSpeaking:vadActive,assistantSpeaking:!!audio,thinking:!!activity&&!activity.modelDone,
+        paused,inputVolume,outputVolume,error:snapshotError});
+    }
+    function setVad(active){
+      if(vadActive===active)return;
+      vadActive=active;
+      if(protocol)send('vad',{active});else syncSnapshot();
+    }
+    function inputLevel(buf){
+      if(!micAllowed)return;
+      micActive=true;inputVolume=pcmInputVolume(buf);
+      clearTimeout(micTimer);
+      micTimer=later(()=>{micActive=false;inputVolume=0;setVad(false);syncSnapshot()},650);
+      syncSnapshot();
+    }
+    function levelMessage(m){
+      if(Object.keys(m).length!==5||!Number.isSafeInteger(m.turn)||m.turn!==turn||
+         !Number.isSafeInteger(m.playbackId)||m.playbackId<0||typeof m.micActive!=='boolean'||
+         typeof m.outputVolume!=='number'||!Number.isFinite(m.outputVolume)||m.outputVolume<0||m.outputVolume>1)return;
+      // An owner microphone-off edges through immediately, not behind a rate limiter.
+      const wasAllowed=micAllowed;micAllowed=m.micActive;
+      if(!micAllowed){
+        micActive=false;inputVolume=0;clearTimeout(micTimer);
+        if(wasAllowed){resetSense();speech=false;wakeText='';wakeTooLong=false;replay=[];ring=[];if(modelGate&&!modelGate.open)modelGate.quiet=0;standbyAfterSilence()}
+        setVad(false);syncSnapshot();
+      }
+      const audio=activity?.hasAudio?activity:playing;
+      if(!audio||m.playbackId!==audio.playbackId||m.turn!==audio.id)return;
+      const now=performance.now();if(now-lastLevelAt<90)return;
+      lastLevelAt=now;outputVolume=barge.current?.soft?0:m.outputVolume;
+      clearTimeout(outputTimer);
+      outputTimer=later(()=>{outputVolume=0;syncSnapshot()},400);syncSnapshot();
+    }
     function startAsr(aid){
       const receive=e=>{
         if(aid!==asrGeneration||closed)return;
@@ -92,19 +176,19 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
             duplex=null;
             // Finish the in-flight overlap against its own playback owner.
             // Dropping it here could submit a final over a still-live reply.
-            barge.restore();turns.reset();
+            barge.restore();turns.reset();outputVolume=0;
           }
           send('duplex-mode',{mode:e.mode});return;
         }
         onAsr(e);
       };
       const fault=e=>{if(aid===asrGeneration)fail(e)};
-      if(requested&&wake==='off'){
-        duplex=senseEnabled()?options(config.duplexHome):null;
+      if(requested){
+        duplex=senseEnabled()?duplexOptions(config.duplexHome):null;
         if(!duplex)send('duplex-mode',{mode:'classic'});
       }
-      if(!duplex||!senseEnabled()||wake!=='off')return startWorker(config.asr,receive,fault);
-      return duplexWorker(startWorker,config.asr,receive,fault,duplex,()=>({
+      if(!duplex||!senseEnabled())return startWorker(config.asr,receive,fault);
+      return startDuplex(startWorker,config.asr,receive,fault,duplex,()=>({
         epoch,turn,captureId,playbackId,generating:!!activity&&!activity.modelDone
       }));
     }
@@ -131,7 +215,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     const turns=turnController({
       get turn(){return turn},get closed(){return closed},get speech(){return speech},
       get busy(){return !!(activity||playing)},get journal(){return !!config?.journal},
-      planInput,send,answer,beginCapture,later,natural
+      planInput,send,answer,beginCapture,later,natural,canCombine:text=>!nativeBound()||!restricted(text)
     });
     const {dropDraft,commitInput,assemble,clearPair,collectPair,submitReviewed,choosePair,detachFollowUp}=turns;
     const barge=interruptionController({
@@ -155,7 +239,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       clearPair(false);
       for(const deadline of senseDeadlines.values())clearTimeout(deadline.timer);
       barge.reset();overlapId=0;
-      senseDeadlines.clear();sense.clear();senseCapture=0;timeline=null;
+      senseDeadlines.clear();sense.clear();senseCapture=0;timeline=null;setVad(false);
     }
     function clearSenseDeadline(id){
       clearTimeout(senseDeadlines.get(id)?.timer);
@@ -185,7 +269,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     function settleSenseCapture(id){
       if(senseCapture!==id)return;
       if(!turns.pending)dropDraft(true);
-      senseCapture=0;speech=false;wakeText='';wakePrefix=false;wakeTooLong=false;
+      senseCapture=0;speech=false;wakeText='';wakePrefix=false;wakeTooLong=false;setVad(false);
       if(barge.current){clearCandidate();standbyAfterSilence();return}
       if(wake==='warming')settleLocalCue();
       else {send('listening',{turn});standbyAfterSilence()}
@@ -244,7 +328,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     const exchanges=[];
     function clearDialogue(){exchanges.length=0;speechText.length=0}
     function remember(completed){
-      if(completed?.local || !config?.memory || !completed?.question || !completed.text?.trim()
+      if(config?.nativeSession||completed?.local || !config?.memory || !completed?.question || !completed.text?.trim()
         || config.privacyWork?.(completed.text) || isWorkQuery(completed.text))return;
       const pair=Object.freeze({user:completed.question,assistant:completed.text,source:'voice'});
       if(config.journal){
@@ -263,29 +347,35 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     },beatMs,true);
     ws.on('pong',()=>{pingOK=true});
     ws.on('error',()=>close());
-    ws.once('close',cleanup);
+    ws.once('close',()=>cleanup());
+    stopSnapshot=voiceSnapshot.subscribe(snapshot=>{if(protocol&&!closed)rawSend('voice-snapshot',{snapshot})});
 
-    function cleanup(){
+    function cleanup(reason){
       if(closed)return;
-      closed=true;resetSense();
+      closed=true;validation?.abort(detachReason);validation=null;stopSnapshot();resetSense();clearTimeout(micTimer);clearTimeout(outputTimer);micActive=false;inputVolume=outputVolume=0;
       clearTimeout(early);clearTimeout(max);clearInterval(heartbeat);clearCue();
       clearTimeout(bootTimer);clearTtsWatchdog();clearTimeout(modelTimer);clearTimeout(wakeQuiet);clearTimeout(gateTimer);modelGate=null;
       ++ttsGeneration;++asrGeneration;++kwsGeneration;wake='off';wakeText='';wakePrefix=false;wakeTooLong=false;
       ring=[];replay=[];kws?.close();kws=null;
-      activity?.controller.abort();activity=null;takePlaying();job=null;
-      asr?.close();tts?.close();asr=tts=null;
+      activity?.controller.abort(reason??(nativeBound()?detachReason:undefined));activity=null;takePlaying();job=null;
+      asr?.close();tts?.close();asr=tts=duplex=null;
       try{history?.close()}catch{}
       clearDialogue();pendingUntil=0;echoes.length=0;history=null;config=null;englishWords=null;
-      if(owner?.socket===ws)owner=null;
+      if(owner?.socket===ws)owner=null;syncSnapshot();
     }
-    function close(){
-      cleanup();
+    function close(reason){
+      cleanup(reason);
       ws.terminate();
     }
-    function send(t,fields={}){
+    function rawSend(t,fields={}){
       if(closed||ws.readyState!==WebSocket.OPEN)return;
       if(ws.bufferedAmount>WS_BUFFER_LIMIT){close();return}
       try{ws.send(JSON.stringify(protocol?{t,...fields,epoch}: {t,...fields}))}catch{close()}
+    }
+    function send(t,fields={}){
+      if(t==='error'||t==='turn-error')snapshotError=fields.code??'voice-error';
+      else if(['capture','ready','wake-ready','standby','awoken','thinking','warming'].includes(t))snapshotError=null;
+      rawSend(t,fields);if(!closed)syncSnapshot();
     }
     function fail(code){
       if(closed)return;
@@ -323,7 +413,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     }
     function takePlaying(){
       clearTimeout(playbackTimer);playbackTimer=null;
-      const done=playing;playing=null;
+      const done=playing;playing=null;outputVolume=0;clearTimeout(outputTimer);
       return done;
     }
     function expirePlayback(complete){
@@ -417,7 +507,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       detachFollowUp(current);
       // Never silently downgrade an armed model wake after an adapter or media
       // failure. A new authorization is needed after the failure ends the arm.
-      if(wake!=='off'&&config.route){fail(code);return}
+      if(nativeBound()||wake!=='off'&&config.route){fail(code);return}
       clearTimeout(modelTimer);modelTimer=null;
       current.controller.abort();
       activity=null;
@@ -439,6 +529,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       const command=previous||report?null:parsePurpleSpokenAction(text,pendingUntil>Date.now());
       const echo=!previous&&isPendingEcho(text,command||report);
       const pendingScopeDenied=command?.kind==='blocked'&&command.reason==='scope';
+      if(nativeBound())return {report:null,echo,pendingScopeDenied:false,localQuery:false,localReport:false,local:echo};
       const blocked=natural()&&restricted(text);
       const localQuery=!blocked&&!echo&&!pendingScopeDenied&&!!config.route&&!!(previous||command);
       const localReport=!blocked&&!echo&&!!report&&report.kind!=='blocked'&&inChatManualWork&&wake==='off'&&!!config.route;
@@ -459,7 +550,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         send('listening',{turn});standbyAfterSilence();
         return;
       }
-      if(!local&&wake==='off')write('user',text);
+      if(!local&&wake==='off'&&!nativeBound())write('user',text);
       const h={id:turn,captureId,playbackId:++playbackId,local,numericIntent:!local && (numericReplyIntent(text)||naturalNumericReplyKind(text)),filenameIntent:!local && filenameReplyIntent(text),englishReadMode:!local && englishReadIntent(text),controller:new AbortController(),piece:previous?.piece||0,segments:[],speechBuffer:'',hasAudio:false,modelDone:false,text:''};
       h.followUp=followUp;
       if(!local&&natural()&&!followUp){h.input=text;h.started=performance.now()}
@@ -509,7 +600,9 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
           if(report||pendingScopeDenied)cacheEcho(line);
           feed(line,line);
         }else{
-          if(config.memory){
+          if(nativeBound()){
+            h.text=await reply(config,[text],h.controller.signal,feed,[]);
+          }else if(config.memory){
             // Stage the question. Only the matching renderer playback ACK commits this pair.
             h.question=text;
             let prior=exchanges.slice();
@@ -529,7 +622,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         }
         if(activity!==h||closed)return;
         clearTimeout(modelTimer);modelTimer=null;
-        h.modelDone=true;pump();
+        h.modelDone=true;syncSnapshot();pump();
       }catch(e){brokenTurn(h,enforceAudioModelError(e))}
     }
     const speechText=[];
@@ -587,8 +680,8 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       clearDialogue();
       resetSense();wake='rearming';wakeText='';wakePrefix=false;wakeTooLong=false;speech=false;ttsReady=asrReady=false;clearCue();
       clearTimeout(bootTimer);clearTimeout(wakeQuiet);clearTimeout(modelTimer);clearTtsWatchdog();clearTimeout(gateTimer);modelGate=null;
-      ++ttsGeneration;++asrGeneration;activity?.controller.abort();activity=job=null;takePlaying();
-      tts?.close();asr?.close();tts=asr=null;replay=[];ring=[];
+      ++ttsGeneration;++asrGeneration;activity?.controller.abort(nativeBound()?detachReason:undefined);activity=job=null;takePlaying();
+      tts?.close();asr?.close();tts=asr=duplex=null;replay=[];ring=[];
       ++turn;wakeMuteUntil=Date.now()+wakeCooldownMs;
       send('standby-loading',{turn});bootKws();
     }
@@ -621,8 +714,9 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       }catch{fail('wake-engine')}
     }
     function activateWake(from){
+      if(!admitted())return fail('voice-view-conflict');
       wake='warming';
-      const hasModel=!!config.route;
+      const hasModel=!!config.route||nativeBound();
       wakePrefix=!hasModel;
       localCueWaiting=cueEnabled&&!hasModel;
       if(hasModel){
@@ -630,7 +724,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         // replayed to ASR. Require fresh, continuous quiet after the KWS event
         // and begin a new utterance, rather than guessing what ASR transcribed
         // the user's spoken wake prefix as.
-        if(!config.routeActive?.())return fail('dsh-wake-route');
+        if(!nativeBound()&&!config.routeActive?.())return fail('dsh-wake-route');
         replay=[];modelGate={open:false,quiet:0};
         gateTimer=later(()=>{if(modelGate&&!modelGate.open)fail('wake-boundary')},modelGateMs);
       }else{
@@ -685,7 +779,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
           if(status==='full')dropDraft(true);
           clearPair();
           detachFollowUp(activity||playing);
-          if(previous&&protocol&&wake==='off'&&duplex?.smart&&!barge.earlyStop){
+          if(previous&&protocol&&duplex?.smart&&!barge.earlyStop){
             turns.cross(previous,id);
           }
           barge.reset();
@@ -693,7 +787,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
           // onset needs a timer; neither it nor duplicate events extend an
           // older tracked utterance's deadline.
           if(senseCapture&&!sense.has(senseCapture))clearSenseDeadline(senseCapture);
-          senseCapture=id;
+          senseCapture=id;setVad(true);
           armSenseDeadline(id,SENSE_ONSET_DEADLINE_MS);
           replacing=speech;
           if(replacing){wakeText='';wakePrefix=false}
@@ -704,6 +798,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         }else if(e.t==='endpoint'){
           if(senseExpired(id))return;
           if(sense.endpoint(id)){
+            if(id===senseCapture)setVad(false);
             if(timeline?.senseId===id){
               timeline.endpoint=performance.now();
               timeline.quiet=Number.isSafeInteger(e.quietMs)&&e.quietMs>=0&&e.quietMs<=3000?e.quietMs:null;
@@ -750,9 +845,11 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
           }
           if(senseCapture!==id)return;
           if(timeline?.senseId===id)trace('final');
-          senseCapture=0;
+          senseCapture=0;setVad(false);
         }else return;
       }
+      if(!senseMode&&e.t==='onset')setVad(true);
+      if(!senseMode&&e.t==='final')setVad(false);
       if(wake!=='off'){
         if(wake==='warming'){
           if(e.t==='onset')speech=true;
@@ -769,7 +866,7 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         clearTimeout(wakeQuiet);
         speech=true;
         const owner=activity||playing;
-        if(owner&&protocol&&senseMode&&wake==='off'&&duplex?.smart){
+        if(owner&&protocol&&senseMode&&duplex?.smart){
           overlapId=e.senseId;
           const prior=natural()&&owner.input&&performance.now()-owner.started<4000?owner.input:null;
           barge.start(owner,prior,e.senseId);
@@ -786,9 +883,11 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         // A revised final cannot undo an abort, but must not route an acknowledgement.
         const revised=barge.earlyStop&&barge.earlyStop.id===e.senseId&&
           classifyOverlap({phase:'final',text,question:barge.earlyStop.question})!=='stop';
-        if(!text||control||revised){dropDraft(true);send('listening',{turn});standbyAfterSilence();return}
-        if(natural())assemble(text,prior,quiet,overlapId===e.senseId);
-        else commitInput(text);
+        if(!text||control||revised||nativeBound()&&stopCommand(text)){dropDraft(true);if(nativeBound()&&stopCommand(text)&&wake==='dialogue'&&!activity&&!playing)return returnStandby();send('listening',{turn});standbyAfterSilence();return}
+        if(!natural())return commitInput(text);
+        assemble(text,prior,quiet,overlapId===e.senseId);
+        // A held draft/review may terminate without a playback ACK.
+        if(wake==='dialogue')standbyAfterSilence();
       }
     }
     function onTts(e){
@@ -829,19 +928,26 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       ready=true;if(ttsReady)clearTimeout(bootTimer);
       send('ready',{model:config.model});
     }
-    function arm(m){
+    async function arm(m){
       receivedStart=true;clearTimeout(early);clearTimeout(max);
       if(Object.hasOwn(m,'cue')&&m.cue!==true)return fail('protocol');
       cueEnabled=m.cue===true;
       if(!validMemory(m))return fail('dsh-history-consent');
       const fields=Object.keys(m).filter(k=>!['cue','memory','journal','historyScope'].includes(k));
       const local=fields.length===1;
+      const wantsNative=protocol&&m.mode==='native'&&m.consent===true&&nativeFields(m,fields)&&(m.sessionId===null||nativeId(m.sessionId));
       const wantsModel=m.mode==='model'&&fields.length===5&&
         fields.every(k=>['t','mode','provider','model','consent'].includes(k))&&
         typeof m.provider==='string'&&typeof m.model==='string';
-      if(!configureWake||!local&&!wantsModel)return fail('protocol');
+      if(!configureWake||!local&&!wantsModel&&!wantsNative)return fail('protocol');
       try{
         config=configureWake(m);const invalid=config.wakeHealth();if(invalid)return fail(invalid);
+        if(wantsNative){
+          if(!config.nativeMode||!bindNative())return fail('dsh-consent');
+          wake='arming';syncSnapshot();
+          if(!await verifyNativeBeforeMic()||closed)return;
+        }
+        if(!admitted())return fail('voice-view-conflict');
         if(m.memory&&!config.memory)return fail('dsh-consent');
         if(m.journal&&!config.journal)return fail('journal');
         if(!prepareSpeech())return;
@@ -849,6 +955,8 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       }catch{fail('engine-start')}
     }
     function validMemory(m){
+      if(m.mode==='native')return viewLeaseOk(m)&&!['historyScope','memory','journal','history','provider','model','key'].some(key=>Object.hasOwn(m,key));
+      if(Object.hasOwn(m,'viewLease'))return false;
       if(!['historyScope','memory','journal'].some(key=>Object.hasOwn(m,key)))return true;
       return m.historyScope===VOICE_HISTORY_SCOPE&&m.memory===true&&m.mode==='model'&&m.consent===true&&
         (!Object.hasOwn(m,'journal')||m.journal===true)&&(!Object.hasOwn(m,'history')||m.history===false);
@@ -859,10 +967,11 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       try{englishWords=loadEnglishWords(config.englishWordsPath);return true}
       catch{fail('tts-dictionary');return false}
     }
-    function start(m){
+    async function start(m){
       receivedStart=true;clearTimeout(early);
       if(!validMemory(m))return fail('dsh-history-consent');
       if(m.memory&&!configureSession)return fail('protocol');
+      if(m.mode==='native'&&(!protocol||m.consent!==true||!configureSession||!nativeFields(m,Object.keys(m))||!(m.sessionId===null||nativeId(m.sessionId))))return fail('protocol');
       try{
         if(configureSession)config=configureSession(m);
         else{
@@ -871,10 +980,16 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
           config=configure(key);
         }
         const invalid=config.health();if(invalid)return fail(invalid);
+        if(m.mode==='native'){
+          if(!config.nativeMode||!bindNative())return fail('dsh-consent');
+          syncSnapshot();
+          if(!await verifyNativeBeforeMic()||closed)return;
+        }
+        if(!admitted())return fail('voice-view-conflict');
         if(m.memory&&!config.memory)return fail('dsh-consent');
         if(m.journal&&!config.journal)return fail('journal');
         if(!prepareSpeech())return;
-        if(!config.memory&&m.history!==false)history=createHistory(config.history);
+        if(!config.memory&&!nativeBound()&&m.history!==false)history=createHistory(config.history);
         send('warming',{model:config.model});
         bootTimer=later(()=>fail('engine-timeout'),startupMs);
         const aid=++asrGeneration,tid=++ttsGeneration;
@@ -886,11 +1001,13 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
       if(closed)return;
       if(isBinary){
         if(!ready||buf.length!==1024)return fail('protocol');
+        if(!micAllowed)return;
+        inputLevel(buf);
         if(wake==='rearming'||pendingCue!==null)return;
         if(wake==='standby'){
           if(Date.now()<wakeMuteUntil)return;
           ++frames;
-          if(!config.route){
+          if(!config.route&&!nativeBound()){
             ring.push({id:frames,buf:Buffer.from(buf)});
             if(ring.length>100)ring.shift();  // 3.2 s, only for local dialogue.
           }
@@ -933,15 +1050,17 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         if(m.t!=='start'||m.workManual!==true||m.mode!=='model'||m.consent!==true)return fail('protocol');
         inChatManualWork=true;delete m.workManual;
       }
-      if(m.t==='start'&&!receivedStart){
-        if(protocol&&m.duplex==='natural'){
-          requested=true;delete m.duplex;
-        }
-        start(m);return;
+      if(!receivedStart&&protocol&&Object.hasOwn(m,'duplex')&&(m.t==='start'||m.t==='arm')){
+        if(!['natural','classic'].includes(m.duplex)||m.t==='arm'&&(!['model','native'].includes(m.mode)||m.consent!==true))return fail('protocol');
+        requested=m.duplex==='natural';delete m.duplex;
       }
-      if(m.t==='arm'&&!receivedStart){arm(m);return}
-      if(m.t==='stop'){close();return}
+      if(m.t==='start'&&!receivedStart){void start(m);return;}
+      if(m.t==='arm'&&!receivedStart){void arm(m);return}
+      if(m.t==='detach'&&protocol&&nativeBound()){close(detachReason);return}
+      if(m.t==='stop'){close(nativeBound()?detachReason:undefined);return}
+      if(protocol&&m.t==='voice-level'&&receivedStart){levelMessage(m);return}
       if(!ready)return fail('protocol');
+      if(protocol&&m.t==='cancel'&&m.turn===turn&&(activity||playing)){clearPair();abort('手动打断上一轮');if(!closed){++turn;send('listening',{turn});standbyAfterSilence()}return}
       if(protocol&&m.t==='sense-pair-choice'){choosePair(m);return}
       if(m.t==='sleep'&&wake!=='off'){returnStandby();return}
       if(m.t==='cue-done'){
@@ -969,14 +1088,14 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
         const completed=takePlaying();
         if(completed.pendingId&&!completed.work)retainPending();
         if(!completed.local){
-          remember(completed);write('assistant',completed.text);
+          if(!nativeBound()){remember(completed);write('assistant',completed.text)}
           if(completed.followUp&&!speech&&completed.id===turn){
             submitReviewed(completed.followUp);return;
           }
         }else if(completed.pendingId&&completed.more){
           void answer('',completed);return;
         }
-        standbyAfterSilence();
+        standbyAfterSilence();syncSnapshot();
       }else if(m.t==='interrupt'&&m.turn===turn&&barge.current&&barge.current.owner===(activity||playing)){
         barge.manual();
       }else if(m.t==='interrupt'&&m.turn===turn&&!speech&&(activity||playing)){
@@ -988,15 +1107,20 @@ export function makeVoiceService({configure=(key)=>settings(key?{...process.env,
     function revokeModelRoute(){
       // A registered route's authorization belongs to the bound generation,
       // not to its displayed name or to whether this call remembers history.
-      if(closed||!config?.route)return;
+      if(closed||nativeBound()||!config?.route)return;
       // Do not deliberately drain already queued PCM/captions ahead of a
       // revocation notice. With an empty queue keep the route-specific notice.
       if(ws.bufferedAmount>0){close();return}
       fail(wake==='off'?'dsh-route':'dsh-wake-route');
     }
-    return {socket:ws,close,revokeModelRoute};
+    function detachViewLease(lease){
+      if(closed||!nativeBound()||typeof lease!=='string'||!/^[a-f0-9-]{36}$/u.test(lease)||config.viewLease!==lease)return false;
+      close(detachReason);return true;
+    }
+    syncSnapshot();
+    return {socket:ws,close,revokeModelRoute,detachViewLease};
   }
-  return {upgrade,active:()=>!!owner,revokeModelRoute(){owner?.revokeModelRoute()},dispose(){disposed=true;owner?.close();wss.close()}};
+  return {upgrade,active:()=>!!owner,detachViewLease:lease=>owner?.detachViewLease(lease)??false,readVoiceSnapshot:voiceSnapshot.read,subscribeVoiceSnapshot:voiceSnapshot.subscribe,revokeModelRoute(){owner?.revokeModelRoute()},dispose(){disposed=true;owner?.close();voiceSnapshot.dispose();wss.close()}};
 }
 
 export function registerVoiceHost(webServer,options={}){

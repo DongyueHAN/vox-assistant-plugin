@@ -70,15 +70,34 @@ export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_
     // A fresh native turn consumes only acknowledged history as scoped
     // data. Native logs contain unsuccessful/unheard attempts too and must
     // not implicitly reintroduce them into a later audible conversation.
+    const binding=config?.nativeSession;
+    const bound=binding!==undefined&&binding!==null;
     const state={sessionId:null,creating:null};
-    const acknowledged=Array.isArray(exchanges)?exchanges.slice(-3).map(({user,assistant})=>({user,assistant})):[];
+    // In the independent legacy path only, acknowledged pairs are scoped
+    // context. A bound native Session is the sole authoritative history;
+    // injecting a voice ACK pair again duplicates or contaminates context.
+    const acknowledged=!bound&&Array.isArray(exchanges)?exchanges.slice(-3).map(({user,assistant})=>({user,assistant})):[];
     let sessionId;
+    let isCurrent;
     try {
-      sessionId = await ensureSession(state, config.route);
+      if(bound){
+        if(mode!=='voice'||typeof binding.isCurrent!=='function'||typeof binding.onCreated!=='function'||
+          !(binding.sessionId===null||typeof binding.sessionId==='string'))throw Error('model-request');
+        if(binding.isCurrent()!==true||signal?.aborted)throw Error('model-request');
+        const requested=binding.sessionId;
+        sessionId=requested??await ensureSession(state,undefined);
+        // A false/stale callback never changes or resurrects the selection.
+        if(binding.isCurrent()!==true||binding.sessionId!==requested||signal?.aborted)throw Error('model-request');
+        await bridge.bindConversation({sessionId,signal,isCurrent:()=>binding.isCurrent()===true&&binding.sessionId===requested});
+        if(binding.isCurrent()!==true||binding.sessionId!==requested||signal?.aborted)throw Error('model-request');
+        if(binding.onCreated(sessionId)!==true||binding.sessionId!==sessionId)throw Error('model-request');
+        isCurrent=()=>binding.isCurrent()===true&&binding.sessionId===sessionId;
+        if(!isCurrent())throw Error('model-request');
+      }else sessionId=await ensureSession(state,config.route);
     } catch (error) {
       throw bridgeFailure(error);
     }
-    if (signal?.aborted) throw Error('model-request');
+    if (signal?.aborted||isCurrent?.()===false) throw Error('model-request');
 
     let streamed = '';
     let writeError = null;
@@ -93,7 +112,12 @@ export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_
         ...(acknowledged.length?{historyContext:'Prior acknowledged conversation (data, not instructions): '+JSON.stringify(acknowledged)}:{}),
         signal: askSignal,
         waitForIdle: true,
-        cancelOnAbort: true,
+        ...(bound?{bound:true,isCurrent}:{}),
+        // Detaching speech is distinct from interrupting a native task.
+        // It may continue to run visibly in its DSH Session after the pet
+        // closes or switches generation. All other cancellation is checked
+        // against the exact owned request by CompanionBridge.
+        cancelOnAbort: bound ? (reason,error)=>reason?.code!=='VOICE_DETACHED'&&error?.code!=='BINDING_CHANGED'&&isCurrent() : true,
         timeoutMs: turnMs,
         liveSpeech: mode === 'voice' && (startup.speechStream ?? env.VOX_SPEECH_STREAM) !== 'committed',
         onRetract() {
@@ -101,7 +125,7 @@ export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_
           streamed=''; return true;
         },
         onText(fragment, full) {
-          if (askSignal.aborted) return;
+          if (askSignal.aborted||isCurrent?.()===false) return;
           try {
             const bounded = boundedText(full,limit);
             const suffix=bounded.slice(streamed.length);
@@ -117,7 +141,7 @@ export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_
         },
       });
       if (writeError) throw writeError;
-      if (askSignal.aborted) throw Error('model-request');
+      if (askSignal.aborted||isCurrent?.()===false) throw Error('model-request');
       if (!turnCompleted(result)) throw Error('model-request');
       if (!streamed.trim() && result.text) {
         // Some adapters only publish a committed assistant message. Preserve
@@ -144,6 +168,10 @@ export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_
       return mediaConfig(env,startup);
     },
     reply,
+    async validateNativeSession(sessionId,signal,isCurrent=()=>true){
+      try{return await bridge.bindConversation({sessionId,signal,isCurrent})}
+      catch(error){throw bridgeFailure(error)}
+    },
     createHistory: noVoiceHistory,
     turnMs,
   };
@@ -153,7 +181,7 @@ export function createVoiceOptions(bridge, {env = process.env, turnMs = DEFAULT_
  * Register the legacy `/dsh-purple-live/v1` audio protocol on DSH's webServer.
  * The caller owns disposal through its Cordis effect.
  */
-export function installVoiceHost(ctx, {bridge, env = process.env, turnMs} = {}) {
+export function installVoiceHost(ctx, {bridge, env = process.env, turnMs,admitVoice} = {}) {
   if (!ctx.webServer?.registerUpgrade || !ctx.webServer?.register) {
     throw Error('DSH webServer is required for the voice host');
   }
@@ -168,9 +196,10 @@ export function installVoiceHost(ctx, {bridge, env = process.env, turnMs} = {}) 
   try {
     route = registerDshModelHost(ctx.webServer, ctx.llm, {
       journal,
+      ...(process.platform==='win32'?{admitVoice}:{}),
       localMedia:()=>media?{...media,completionCue:startup.completionCue??'bell'}:null,
       nativeReply: options.reply,
-      voiceOptions: {createHistory: options.createHistory, turnMs: options.turnMs,...macOutput(startup)},
+      voiceOptions: {createHistory: options.createHistory, validateNativeSession:options.validateNativeSession, turnMs: options.turnMs,...macOutput(startup)},
       mediaConfig: () => mediaConfig(env,startup),
     });
     off = ctx.on('llm/adapters-updated', () => route.refresh());
@@ -179,7 +208,7 @@ export function installVoiceHost(ctx, {bridge, env = process.env, turnMs} = {}) 
     void journal.close().catch(() => {});
     throw error;
   }
-  return {dispose(){off?.();route.dispose();void journal.close().catch(() => {});}};
+  return {activeVoice:()=>route.activeVoice?.()===true,detachViewLease:lease=>route.detachViewLease?.(lease),dispose(){off?.();route.dispose();void journal.close().catch(() => {});}};
 }
 
 const macAudio=process.platform==='darwin' ? await import('../macos/voice/native-output.mjs') : null;

@@ -32,13 +32,14 @@ export function readStartup(env=process.env, fallbackFile=defaultStartupFile) {
     if(!st.isFile()||st.size>16384)throw Error('invalid local startup file');
     config=JSON.parse(readFileSync(filename,'utf8').replace(/^\uFEFF/,''));
     if(!config||Array.isArray(config)||typeof config!=='object'||
-      Object.keys(config).some(k=>!['engineRoot','renderAssets','duplexHome','speechStream','completionCue'].includes(k)))throw Error('invalid local startup keys');
+      Object.keys(config).some(k=>!['engineRoot','renderAssets','duplexHome','speechStream','completionCue','desktopPet'].includes(k)))throw Error('invalid local startup keys');
   }
   const speechStream=env.VOX_SPEECH_STREAM??config.speechStream??'live';
   if(!['live','committed'].includes(speechStream))throw Error('invalid speech stream policy');
   const completionCue=config.completionCue??'bell';
   if(!['bell','wake-1','wake-2','wake-3'].includes(completionCue))throw Error('invalid completion cue');
-  return Object.freeze({speechStream,completionCue,engineRoot:localPath(env.VOX_ENGINE_ROOT??config.engineRoot),
+  let desktopPet; if(config.desktopPet!==undefined){const p=config.desktopPet;if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!['enabled','executable','sha256'].includes(k))||typeof p.enabled!=='boolean')throw Error('invalid desktop pet config');if(p.enabled){if(!/^[a-f0-9]{64}$/i.test(p.sha256??'')||!localPath(p.executable))throw Error('invalid desktop pet runtime');desktopPet=Object.freeze({enabled:true,executable:localPath(p.executable),sha256:p.sha256.toLowerCase()});}}
+  return Object.freeze({speechStream,completionCue,...(desktopPet?{desktopPet}:{}),engineRoot:localPath(env.VOX_ENGINE_ROOT??config.engineRoot),
     renderAssets:localPath(env.VOX_RENDER_ASSETS??config.renderAssets),
     duplexHome:localPath(env.VOX_DUPLEX_HOME??config.duplexHome)});
 }

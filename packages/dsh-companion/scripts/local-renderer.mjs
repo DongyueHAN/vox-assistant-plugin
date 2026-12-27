@@ -23,7 +23,8 @@ export function addLocalMediaAdapter(fragment) {
     if(!fragment.includes(before))throw Error('local media renderer hook changed');
     fragment=fragment.replace(before,after);
   };
-  replace('function mountVoxDesktop(bridge,onPending,pendingChannel){', 'let completionClipIndex=-1;\n'+loadLocalVoxMedia.toString()+'\nfunction mountVoxDesktop(bridge,onPending,pendingChannel){\n  const mediaLifetime=new AbortController();');
+  const signature=fragment.includes('function mountVoxDesktop(bridge,onPending,pendingChannel,nativeUI){')?'function mountVoxDesktop(bridge,onPending,pendingChannel,nativeUI){':'function mountVoxDesktop(bridge,onPending,pendingChannel){';
+  replace(signature, 'let completionClipIndex=-1;\n'+loadLocalVoxMedia.toString()+'\n'+signature+'\n  const mediaLifetime=new AbortController();');
   replace('window.__voxPurpleInstance=instance;', 'window.__voxPurpleInstance=instance;\n    loadLocalVoxMedia(instance,mediaLifetime.signal);');
   replace('instance.dispose();theme.remove();','mediaLifetime.abort();instance.dispose();theme.remove();');
   return fragment;
