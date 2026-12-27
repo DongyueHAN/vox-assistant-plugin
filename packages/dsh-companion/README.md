@@ -4,7 +4,7 @@
 
 ## 安装与卸载
 
-仓库统一使用 [一键启动](../../docs/一键启动.md)、[requirements](../../docs/requirements.md) 和 [一键卸载](../../docs/一键卸载.md)。两包联装有隔离 RC.5 的官方 manager 复验；日用 Desktop 须明确由用户选择。
+Windows 首选 [VoxSetup 正式一键部署](../../docs/Windows-VoxSetup.md)；默认使用隔离 profile，固定正式 Worker 下载及独立许可确认。历史 [一键启动](../../docs/一键启动.md)、[requirements](../../docs/requirements.md) 和 [一键卸载](../../docs/一键卸载.md) 继续用于开发复现。两包已有官方 RC.5/RC.1 隔离 manager 验证；日用 Desktop 须明确由用户选择。
 
 ## 怎样在本地启用原语音和素材
 
@@ -24,7 +24,7 @@
 
 ## 可选独立桌宠与旧记录
 
-Windows 支持明确启动的独立透明 Electron 桌宠，配置方式和安全边界见 [desktop-pet/README.md](desktop-pet/README.md)。没有本地经核验的独立 Electron 时保留内置小紫。新语音使用原生 DSH 会话；设置中单列的「私有单轮语音」仍可明确选择、确认并只向所选模型发送本句转写，不开启原生会话或记忆。旧没有原生会话号的语音记录保留在设置中的只读「小紫语音」记录页，具有原生来源号的记录可尝试原生跳转。不自动迁移、覆盖或删除历史。旧独立工作台/聊天入口在 Windows 不再注册；原生完成提醒和 Vox Memory 双开关保持。
+Windows 支持明确启动的独立透明 Electron 桌宠，配置方式和安全边界见 [desktop-pet/README.md](desktop-pet/README.md)。没有本地经核验的独立 Electron 时保留内置小紫。新语音使用原生 DSH 会话；设置中单列的「私有单轮语音」仍可明确选择、确认并只向所选模型发送本句转写，不开启原生会话或记忆。旧没有原生会话号的语音记录保留在设置中的只读「小紫语音」记录页，具有原生来源号的记录可尝试原生跳转。不自动迁移、覆盖或删除历史。旧独立工作台/聊天入口在 Windows 不再注册；原生完成提醒继续可用。会话助手与全局历史检索的授权范围见 [小紫记忆](../dsh-memory/README.md)。
 
 ## 语音、会话、回执的边界
 

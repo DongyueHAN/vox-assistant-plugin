@@ -269,6 +269,29 @@ test('ordinary presets including legacy manual bindings cannot read, bind or lea
   await h.dispose();
 });
 
+test('registered memory command rechecks owner identity and requires explicit wipe confirmation', async () => {
+  const h = harness();
+  await h.start();
+  try {
+    const {agent} = h.addAgent('command-owner', 'vox-companion');
+    await h.created(agent);
+    const run = input => h.command(agent, input);
+    assert.equal((await run('add synthetic fixture')).kind, 'success');
+    assert.match((await run('list')).text, /synthetic fixture/);
+    const get = h.root.get;
+    h.root.get = name => name === 'invocation' ? {peer: {principal: {kind: 'guest'}}} : get(name);
+    assert.equal((await run('wipe confirm-all')).kind, 'error');
+    assert.equal((await run('preview')).kind, 'error');
+    h.root.get = get;
+    assert.equal((await run('wipe')).kind, 'error');
+    assert.match((await run('list')).text, /synthetic fixture/);
+    assert.equal((await run('wipe confirm-all')).kind, 'success');
+    assert.match((await run('list')).text, /No memories/);
+  } finally {
+    await h.dispose();
+  }
+});
+
 test('owner proof is required for private slash commands',async()=>{
   const h=harness();await h.start();const {agent}=h.addAgent('X','vox-companion');await h.created(agent);
   const get=h.root.get;h.root.get=name=>name==='invocation'?undefined:get(name);

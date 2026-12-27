@@ -1,8 +1,7 @@
 import {CompanionBridge, CompanionBridgeError, turnCompleted} from './src/bridge.js';
 import {VoiceTurnController} from './src/voice-turn.js';
 import {turnCompletion} from './src/turn-completion.js';
-import {installVoiceHost} from './src/voice-host.js';
-import {installDesktopPetControl} from './src/desktop-pet-control.js';
+import {mountVoiceRuntime} from './src/voice-runtime.js';
 
 export const inject = ['sessionController', 'agents', 'agentPresets', 'llm'];
 
@@ -32,25 +31,10 @@ export function apply(ctx, config = {}) {
 
   if (config.voice?.enabled !== false && typeof ctx.inject === 'function') {
     ctx.inject(['webServer','llm','sessionQuery','storageDomain','workspaceRegistry'], (voiceCtx) => {
-      voiceCtx.effect(() => {
-        let host,pet;
-        try {
-          host = installVoiceHost(voiceCtx, {
-            bridge,
-            admitVoice:message=>pet?.admitVoice?.(message)??!message?.viewLease,
-            turnMs: Number.isFinite(config.voice?.turnMs) ? config.voice.turnMs : undefined,
-          });
-        } catch (error) {
-          // A second owner (for example the legacy host loaded from platforms/)
-          // must not take the whole companion plugin down with a duplicate
-          // upgrade route. Text entry remains usable; the failure is visible
-          // in the host log.
-          console.warn('[vox-companion] voice host not started:', error?.message ?? error);
-          return () => {};
-        }
-        try{pet=installDesktopPetControl(voiceCtx,{voiceActive:host.activeVoice,detachVoice:host.detachViewLease})}catch{}
-        return () => {pet?.dispose();host.dispose()};
-      });
+      voiceCtx.effect(() => mountVoiceRuntime(voiceCtx, {
+        bridge,
+        turnMs: Number.isFinite(config.voice?.turnMs) ? config.voice.turnMs : undefined,
+      }));
     });
   }
 

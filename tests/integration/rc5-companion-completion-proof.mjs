@@ -1,30 +1,47 @@
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';
-import {mkdtempSync,existsSync,readFileSync,writeFileSync,rmSync,realpathSync,statSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,existsSync,readFileSync,writeFileSync,realpathSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve,relative,isAbsolute,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {createServer} from 'node:net';
 
-if(process.platform!=='win32'||!process.argv[2]){console.log('SKIP: pass installed Windows RC.5 path');process.exit(0)}
+if(process.platform!=='win32'||!process.argv[2]){console.log('SKIP: pass official Windows RC.5 or RC.1 host path');process.exit(0)}
 const install=resolve(process.argv[2]),exe=join(install,'DeepSeek Harness.exe'),root=fileURLToPath(new URL('../../',import.meta.url)),cli=join(install,'resources','app.asar','dsh','node_modules','@deepseek-ai','dsh-desktop-host','lib','cli.js');
 const holdMs=Number(process.env.VOX_COMPLETION_HOLD_MS??3000);assert.ok(Number.isInteger(holdMs)&&holdMs>=3000&&holdMs<=110000);
 const browser=process.argv[3]??join(process.env['ProgramFiles(x86)']??'C:/Program Files (x86)','Microsoft','Edge','Application','msedge.exe');
 assert.ok(existsSync(exe)&&existsSync(browser));
 const tempParent=realpathSync(tmpdir()),home=mkdtempSync(join(tempParent,'vox-rc5-completion-')),edgeHome=join(home,'edge');
-const env={...process.env,DSH_HOME:home,ELECTRON_RUN_AS_NODE:'1',VOX_COMPLETION_PROOF:'1',npm_config_offline:'true',npm_config_ignore_scripts:'true'};
-for(const k of Object.keys(env))if(/TOKEN|API_KEY|AUTHORIZATION|SECRET|PASSWORD|^VOX_(?:STARTUP_CONFIG|ENGINE_ROOT|RENDER_ASSETS|DUPLEX_HOME|SPEECH_STREAM)$/i.test(k))delete env[k];
+const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(?:DSH_|VOX_|NPM_CONFIG_|PNPM_|GIT_CONFIG|GIT_DIR$|GIT_WORK_TREE$|GIT_INDEX_FILE$|GIT_ASKPASS$|SSH_ASKPASS$|NODE_OPTIONS$|NODE_PATH$|ELECTRON_RUN_AS_NODE$)|TOKEN|API_KEY|AUTHORIZATION|SECRET|PASSWORD/i.test(k)));
+const user=join(home,'synthetic-user'),local=join(user,'AppData','Local'),roaming=join(user,'AppData','Roaming'),processTemp=join(user,'tmp');
+const manager=join(home,'manager'),store=join(manager,'pnpm-store'),cache=join(manager,'pnpm-cache'),state=join(manager,'pnpm-state'),project=join(home,'profiles','voxproof');
+for(const dir of [user,local,roaming,processTemp,manager,store,cache,state])mkdirSync(dir,{recursive:true});
+for(const name of ['npmrc','npmrc-global','gitconfig'])writeFileSync(join(user,name),'',{flag:'wx'});
+Object.assign(env,{HOME:user,USERPROFILE:user,LOCALAPPDATA:local,APPDATA:roaming,TEMP:processTemp,TMP:processTemp,DSH_HOME:home,ELECTRON_RUN_AS_NODE:'1',VOX_COMPLETION_PROOF:'1',GIT_CONFIG_GLOBAL:join(user,'gitconfig'),GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never',npm_config_prefix:project,npm_config_offline:'true',npm_config_ignore_scripts:'true',npm_config_store_dir:store,npm_config_cache:cache,npm_config_userconfig:join(user,'npmrc'),npm_config_globalconfig:join(user,'npmrc-global'),PNPM_HOME:join(manager,'pnpm-home')});
+const flags=['--config.store-dir='+store,'--config.cache-dir='+cache,'--config.state-dir='+state,'--config.ignore-scripts=true','--config.offline=true'];
 env.VOX_STARTUP_CONFIG=join(home,'voice.json');writeFileSync(env.VOX_STARTUP_CONFIG,'{}');
 let host,edge,hostLogs='',entry,primaryFailure;const sockets=[];
 const scrub=s=>String(s).replace(/[?&]token=[^\s&"']+/giu,'[redacted]').slice(-1700);
-function sync(args){const r=spawnSync(exe,['--expose-internals',cli,...args],{cwd:home,env,windowsHide:true,encoding:'utf8',timeout:60000,maxBuffer:8e6});if(r.status!==0)throw Error(scrub(r.stderr??r.error))}
+function sync(args,cwd=home){const r=spawnSync(exe,['--expose-internals',cli,...args],{cwd,env,windowsHide:true,encoding:'utf8',timeout:60000,maxBuffer:8e6});if(r.status!==0)throw Error(scrub(r.error?.message??(r.stderr+'\n'+r.stdout)));return r.stdout.trim()}
+function preflightManager(){
+ assert.ok(existsSync(join(project,'package.json')),'explicit isolated pnpm manifest required');
+ const rt=join(install,'resources','runtime','primary-runtime','dependencies'),node=join(rt,'node','bin','node.exe'),pnpm=join(rt,'pnpm','bin','pnpm.cjs');
+ assert.equal(JSON.parse(readFileSync(join(rt,'pnpm','package.json'),'utf8')).version,'11.28.5');
+ const pEnv={...env};delete pEnv.ELECTRON_RUN_AS_NODE;
+ const call=(...args)=>{const r=spawnSync(node,[pnpm,'--dir='+project,...flags,...args],{cwd:project,env:pEnv,windowsHide:true,encoding:'utf8',timeout:30000,maxBuffer:8e6});if(r.status!==0)throw Error(scrub(r.error?.message??r.stderr));return resolve(r.stdout.trim())};
+ const same=(a,b)=>resolve(a).toLowerCase()===resolve(b).toLowerCase();
+ const modules=call('root'),actualStore=call('store','path'),actualCache=call('config','get','cache-dir'),rel=relative(store,actualStore);
+ assert.ok(same(modules,join(project,'node_modules'))&&same(actualCache,cache)&&!isAbsolute(rel)&&!rel.startsWith('..'),'bundled pnpm isolation preflight failed');
+ console.error('[completion proof pnpm preflight] isolated manifest='+join(project,'package.json')+'; root='+modules+'; store='+actualStore+'; cache='+actualCache);
+}
 const flag=k=>join(home,k),touch=k=>writeFileSync(flag(k),'1');
 async function until(fn,label,ms=25000){const end=Date.now()+ms;while(Date.now()<end){if(existsSync(flag('error')))throw Error(readFileSync(flag('error'),'utf8'));const v=await fn();if(v)return v;await sleep(60)}throw Error('Timed out: '+label+' '+scrub(hostLogs))}
 function stop(p){if(!p||p.exitCode!==null||p.signalCode!==null)return Promise.resolve();const end=new Promise(ok=>p.once('close',ok));p.kill();return end}
 try{
+ const nativeHost=sync(['--version']);assert.ok(['0.3.0-rc.5','0.4.0-rc.1'].includes(nativeHost),'exact supported host required');
  sync(['--profile','voxproof','--from-default-profile','web','--dump-config']);
- sync(['plugin','--profile','voxproof','add','link:'+join(root,'packages','dsh-companion'),'--offline']);
+ preflightManager();sync(['plugin','--profile','voxproof','add','link:'+join(root,'packages','dsh-companion'),...flags],project);
  const s=createServer();await new Promise(ok=>s.listen(0,'127.0.0.1',ok));const port=s.address().port;await new Promise(ok=>s.close(ok));
  const patch=flag('fixture.patch.yml');writeFileSync(patch,[
   '- insert:','    - id: vox-completion-proof','      name: '+JSON.stringify(new URL('./rc5-companion-completion-fixture.mjs',import.meta.url).href),
@@ -34,9 +51,10 @@ try{
  for(const io of [host.stdout,host.stderr])io.on('data',b=>{hostLogs=(hostLogs+b.toString()).slice(-16000);const m=hostLogs.match(/dsh web:\s+(http:\/\/127\.0\.0\.1:\d+\/[^\s]+)/u);if(m)entry=m[1]});
  await until(()=>existsSync(flag('ready'))&&entry,'host and synthetic sessions',60000);
  const {a,b,initial}=JSON.parse(readFileSync(flag('ready'),'utf8'));const url=new URL(entry);assert.equal(url.origin,'http://127.0.0.1:'+port);
+ const browserEnv={...env};delete browserEnv.ELECTRON_RUN_AS_NODE;
  edge=spawn(browser,['--headless=new','--mute-audio','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-background-networking',
   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1',
-  '--user-data-dir='+edgeHome,'--window-size=1180,900','about:blank'],{cwd:home,env,windowsHide:true,stdio:['ignore','ignore','ignore']});
+  '--user-data-dir='+edgeHome,'--window-size=1180,900','about:blank'],{cwd:home,env:browserEnv,windowsHide:true,stdio:['ignore','ignore','ignore']});
  const devFile=join(edgeHome,'DevToolsActivePort');await until(()=>existsSync(devFile),'isolated browser debug port');
  const debugPort=Number(readFileSync(devFile,'utf8').split(/\r?\n/u)[0]);assert.ok(Number.isSafeInteger(debugPort)&&debugPort>0);
  const targets=await(await fetch('http://127.0.0.1:'+debugPort+'/json/list')).json();
@@ -117,7 +135,7 @@ try{
   await until(async()=>{const v=await tab.cursors();return v?.rows.some(r=>r.id===a&&r.c===expected)},'reloaded baseline ready');
   const v=await tab.view();assert.equal(v.sound,0);assert.equal(v.claims,0);assert.doesNotMatch(v.text,/任务已完成/);
  }
- console.log(JSON.stringify({...JSON.parse(readFileSync(flag('finished'),'utf8')),nativeHost:'RC.5',provider:'local deterministic mock',renderer:'official link / isolated headless Edge',foregroundDifferent:true,wholeAppBackground:true,heldAfterFirstChunkMs:holdMs,ownerViews:2,identicalCompletionCursor:true,unlockedViews:2,successBubbles:2,claimAttempts:finalViews.map(v=>v.claims),bellsByView:finalViews.map(v=>v.sound),scheduledCompletionBells:1,afterReload:0,physicalSpeakerVerified:false}));
+ console.log(JSON.stringify({...JSON.parse(readFileSync(flag('finished'),'utf8')),nativeHost,provider:'local deterministic mock',renderer:'official link / isolated headless Edge',foregroundDifferent:true,wholeAppBackground:true,heldAfterFirstChunkMs:holdMs,ownerViews:2,identicalCompletionCursor:true,unlockedViews:2,successBubbles:2,claimAttempts:finalViews.map(v=>v.claims),bellsByView:finalViews.map(v=>v.sound),scheduledCompletionBells:1,afterReload:0,physicalSpeakerVerified:false}));
 }catch(e){primaryFailure=e}
 finally{
  // Edge's launcher can exit while the real isolated browser stays alive.
@@ -140,6 +158,11 @@ finally{
  await stop(edge);await stop(host);await sleep(700);
  const actual=realpathSync(home),rel=relative(tempParent,actual);
  assert.ok(!isAbsolute(rel)&&!rel.startsWith('..')&&basename(actual).startsWith('vox-rc5-completion-')&&statSync(actual).isDirectory());
- try{rmSync(actual,{recursive:true,force:true,maxRetries:8,retryDelay:250})}catch(e){if(!primaryFailure)primaryFailure=e;else console.error('Isolated cleanup failed:',basename(actual))}
+ // Retain the isolated synthetic proof directory after closing our browser and
+  // host. Windows linked bundles can hold a directory briefly; never force a
+  // recursive deletion or turn evidence retention into a product failure.
+  assert.ok(edge?.exitCode!==null||edge?.signalCode!==null,'test browser launcher not stopped');
+  assert.ok(host?.exitCode!==null||host?.signalCode!==null,'test host not stopped');
+  console.error('[completion proof] synthetic home retained after process teardown: '+basename(actual));
 }
 if(primaryFailure)throw primaryFailure;
