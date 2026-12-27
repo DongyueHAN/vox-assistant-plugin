@@ -116,7 +116,8 @@ function mount({shell,launch,dockTop,getPosition}){
     const intent=getPosition()??{x:bounds.r-box.width-8,y:offset};
     position=launchPosition(bounds,avoidWhale,intent,box.width,box.height);
     const anchor={l:position.x,t:position.y,r:position.x+box.width,b:position.y+box.height};
-    const panel=place(bounds,avoidWhale,anchor,354,panelHeight,panelRoom);
+    const compact=shell.classList.contains('vox-native-compact');
+    const panel=place(bounds,avoidWhale,anchor,354,panelHeight,compact?320:panelRoom);
     const bubble=place(bounds,avoidWhale,anchor,222,bubbleHeight,bubbleRoom);
     const panelUp=panel.edge==='above',bubbleUp=bubble.edge==='above';
     const rightSide=(anchor.l+anchor.r)>bounds.l+bounds.r;
@@ -767,12 +768,13 @@ g.VoxPurpleState={createGate}
       for(const voice of voices){voice.stop();voice.disconnect()}
       voices.clear();releaseTime=0;
     }
-    pressSound.onclick=()=>{
-      pressEnabled=!pressEnabled;
+    function setPress(value){
+      pressEnabled=value===true;
       if(!pressEnabled)stopPops();
       try{localStorage.setItem('voxPurple.pressSound',pressEnabled?'on':'off')}catch{}
       renderPressSound();
-    };
+    }
+    pressSound.onclick=()=>setPress(!pressEnabled);
     // Two short, local pitch glides. Cache PCM in the existing notification context.
     function pop(released){
       if(clips.has(released))return clips.get(released);
@@ -949,7 +951,13 @@ g.VoxPurpleState={createGate}
       audio?.close().catch(()=>{});
       box.remove(); badge.remove(); bubble.remove();
     }
-    return {connect,layout,pressTone,dispose};
+    function setSound(value){
+      soundEnabled=value===true;
+      if(soundEnabled)unlock();else if(!pressEnabled)audio?.suspend().catch(()=>{});
+      try{localStorage.setItem('voxPurple.chime',soundEnabled?'on':'off')}catch{}
+      soundState();
+    }
+    return {connect,layout,pressTone,setSound,setPress,dispose};
   }
   g.VoxPurpleInboxUI={mount};
 })(globalThis);

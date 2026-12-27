@@ -16,6 +16,7 @@ function snapshotFrom(v) {
  state.inputLevel=v.micActive?v.inputLevel:0;
  state.outputLevel=v.assistantSpeaking?v.outputLevel:0;
  state.error=v.error==='voice-error'?'voice-error':null;
+ if(v.petSkin==='classic'||v.petSkin==='blob')state.petSkin=v.petSkin;
  // Metadata stays in this parent process to invalidate captions across turns; protocol.cjs never exposes it to the child.
  state.sessionId=typeof v.sessionId==='string'&&/^[A-Za-z0-9_-]{1,160}$/u.test(v.sessionId)?v.sessionId:null;
  state.turnId=Number.isSafeInteger(v.turnId)&&v.turnId>=0?v.turnId:null;
@@ -38,6 +39,7 @@ export function installDesktopPetControl(ctx,{startup,makePet=createDesktopPet,v
  const send=(v)=>{if(owner?.readyState===WebSocket.OPEN&&owner.bufferedAmount<32768)try{owner.send(JSON.stringify(v))}catch{}};
  const pet=makePet({startup,getSnapshot:()=>snapshot,subscribeSnapshot(fn){listeners.add(fn);fn(snapshot);return()=>listeners.delete(fn)},
   invoke(action){if(actions.has(action))send({t:'action',action})},
+  onArt(status){if(['ready','unavailable','decode-error'].includes(status))send({t:'pet-art',status})},
   onVisibility(visible){if(!visible)revokeLease();send({t:'pet-status',healthy:true,visible:visible===true,...(visible&&lease?{viewLease:lease}:{})})}});
  function finish(ws) {
    if(owner!==ws)return;

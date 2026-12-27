@@ -43,6 +43,17 @@ export function readStartup(env=process.env, fallbackFile=defaultStartupFile) {
     renderAssets:localPath(env.VOX_RENDER_ASSETS??config.renderAssets),
     duplexHome:localPath(env.VOX_DUPLEX_HOME??config.duplexHome)});
 }
+// Standalone desktop presentation needs only the pinned portrait, not cues
+// or the separate application mark. Optional audio can never decide its art.
+export function readOriginalPortrait(dir) {
+  if(!dir)return null;
+  localPath(dir);
+  const file=join(dir,'portrait.webp'),[size,hash]=pairs['portrait.webp'],st=lstatSync(file);
+  if(!st.isFile()||st.size!==size)throw Error('invalid local original portrait');
+  const bytes=readFileSync(file);
+  if(bytes.length!==size||createHash('sha256').update(bytes).digest('hex')!==hash)throw Error('invalid local original portrait hash');
+  return 'data:image/webp;base64,'+bytes.toString('base64');
+}
 export function readOriginalMedia(dir,platform=process.platform==='darwin'?'macos':'windows') {
   if(!dir)return null;
   localPath(dir);

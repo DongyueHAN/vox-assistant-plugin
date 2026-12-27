@@ -44,7 +44,7 @@ export function createSessionCatalog({controller,workspace,agentFor,presetOf,liv
   // When a live composition exists, the recorded header/cached projection
   // must not substitute for its effective preset.
   const preset=r.agentAvailable?live:cachedPreset;
-  const derived=!!r.parentSessionId||!!r.origin||r.isSeeded===true||!!r.delegationDepth;
+  const derived=!!r.parentSessionId||!!r.parentSession||!!r.origin||r.isSeeded===true||!!r.delegationDepth;
   const role=derived?'derived':preset===XIAOZI_PRESET?'xiaozi':preset?'ordinary':'unknown';
   let privateScope=null,privateUnknown=false;
   if(privateScopeOf){
@@ -54,7 +54,7 @@ export function createSessionCatalog({controller,workspace,agentFor,presetOf,liv
     else if(hint!==null)privateUnknown=true;
    }catch{privateUnknown=true}
   }
-  return {id,title:clip(p.title)||null,preset,role,derived,workspaceId:m.workspaceId,workspaceTitle:m.workspaceTitle,
+  return {id,title:clip(p.title)||null,preset,role,derived,hidden:r.hidden===true,private:r.private===true,visibility:r.visibility,workspaceId:m.workspaceId,workspaceTitle:m.workspaceTitle,
    membershipKnown:m.known,workspaceAmbiguous:m.ambiguous,archived:m.archived,
    cwd:typeof r.cwd==='string'?r.cwd:null,updatedAt:Number.isFinite(r.updatedAt)?r.updatedAt:null,
    agentAvailable:r.agentAvailable===true,running:r.running===true,blank:r.blank===true,
@@ -94,7 +94,7 @@ export function createSessionCatalog({controller,workspace,agentFor,presetOf,liv
      const title=titleOf?.(agent.session),snap=snapshot();
      if(snap&&agentFor?.(id)===agent){
       const row=metadataRow({
-       sessionId:id,cwd:header.cwd,parentSessionId:header.parentSession,origin:header.origin,
+       sessionId:id,cwd:header.cwd,parentSessionId:header.parentSessionId??header.parentSession,origin:header.origin,hidden:header.hidden,private:header.private,visibility:header.visibility,
        isSeeded:header.isSeeded,delegationDepth:header.delegationDepth,
        agentAvailable:true,running:agent.status==='running',blank:m.blank,formatStatus:'current',
        updatedAt:Math.max(header.createdAt??0,m.lastPromptAt??0),

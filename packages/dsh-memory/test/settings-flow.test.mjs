@@ -213,9 +213,7 @@ test('connection loss with no durable current run is not replaced by old failure
 });
 const sectionOf=(tree,title)=>nodes(tree).find(n=>n.type==='section'&&n.children[0]?.type==='h2'&&textOf(n.children[0])===title);
 const inputOf=(tree,id)=>nodes(tree).find(n=>n.props.id===id);
-const nativeId='ordinary-fixture-full-id-12345';
-const candidate=(id,role,title,extra={})=>({id,role,title,workspaceId:'fixture',workspaceTitle:'合成工作区',archived:false,agentAvailable:true,running:false,blank:false,selectable:true,reason:'合成元数据候选',...extra});
-test('manual history picker, readonly legacy bindings and explicit whole-library wipe',async()=>{
+test('global policy remains separate from readonly bindings and explicit whole-library wipe',async()=>{
  const state=structuredClone(defaultState);
  state.workspaces=[{id:'fixture',scope:workspace,title:'合成工作区'}];
  state.records[0].source={...state.records[0].source,kind:'user',rule:'explicit-v1'};
@@ -226,51 +224,29 @@ test('manual history picker, readonly legacy bindings and explicit whole-library
   {sessionId:'xiaozi-previous-workspace',scope:personal,legacyScope:workspace,source:'user',createdAt:1,updatedAt:2},
  ];
  state.bindingAvailability=[{sessionId:'xiaozi-default-id',archived:true,mode:'not-open',scopeMatches:true},{sessionId:'xiaozi-manual-id',archived:false,mode:'live-xiaozi',scopeMatches:true}];
+ state.historyPolicy={available:true,enabled:true,revision:'explicit-v1'};state.legacyGrantCount=1;
  state.grants=[{scope:personal,sourceId:'migrated-workspace-grant',workspace:'fixture',grantedAt:1}];
  state.wipeCounts={personal:{candidates:3,writes:4,queued:1},[workspace]:{candidates:0,writes:0,queued:0}};
- const host=mockHost({state,async catalog(p){
-   assert.equal(p.purpose,'history');const items=[candidate(nativeId,'ordinary','普通归档标题',{archived:true}),candidate('small-private-id','xiaozi','不合资格小紫',{selectable:false,reason:'这是小紫会话，不是普通来源'})];
-   return{ok:true,value:{scope:p.scope,purpose:p.purpose,items,related:[],total:items.length}};
- },async action(p){
-   if(p.type==='grant-history'){
-     if(p.sourceId==='incorrect-id')return{ok:false,error:{message:'这是小紫会话，不是普通 DSH 历史来源。'}};
-     state.grants.push({scope:p.scope,sourceId:p.sourceId,workspace:'fixture',grantedAt:12});return{ok:true,value:{message:'已授权该历史会话；未复制或学习其内容。'}};
-   }
+ const host=mockHost({state,async action(p){
    if(p.type==='wipe'){state.records=state.records.filter(r=>r.scope!==p.scope);return{ok:true,value:{message:'已删除记忆；绑定与授权仍保留。'}}}
    throw Error('unexpected action');
  }});
  const ui=mount(host);await ui.flush();
- const his=()=>inputOf(ui.tree,'vox-memory-history-drawer'),bind=()=>sectionOf(ui.tree,'已绑定的小紫会话');
+ const his=()=>inputOf(ui.tree,'vox-memory-global-history'),bind=()=>sectionOf(ui.tree,'已绑定的小紫会话');
  assert.ok(textOf(ui.tree).includes('自动学习（小紫用户陈述）'));
  assert.ok(textOf(bind()).includes('自动默认绑定（1）'));assert.ok(textOf(bind()).includes('手动绑定（2）'));
  assert.ok(textOf(bind()).includes('已归档，保留绑定'));assert.ok(textOf(bind()).includes('xiaozi-previous-workspace'));
- assert.ok(textOf(his()).includes('migrated-workspace-grant'));assert.equal(host.calls.filter(c=>c.method==='session-catalog').length,0);
- const wrong=inputOf(ui.tree,'vox-history-id');wrong.props.onChange({target:{value:'incorrect-id'}});await ui.flush();
- await button(his(),'授权该会话').props.onClick();await ui.flush();
- assert.ok(textOf(his()).includes('这是小紫会话，不是普通 DSH 历史来源。'));
- assert.ok(!nodes(ui.tree).filter(n=>n.props.role==='alert').some(n=>!nodes(his()).includes(n)),'error is local');
- const search=nodes(his()).find(n=>n.props['aria-label']==='筛选 DSH 会话');
- search.props.onChange({target:{value:'普通归档'}});await ui.flush();
- await button(his(),'查找 DSH 会话').props.onClick();await ui.flush();
- assert.deepEqual(host.calls.find(c=>c.method==='session-catalog').payload,{scope:personal,purpose:'history',query:'普通归档'});
- assert.ok(textOf(his()).includes(nativeId));assert.ok(textOf(his()).includes('普通归档标题'));assert.ok(textOf(his()).includes('已归档'));
- const picks=nodes(his()).filter(n=>n.type==='button'&&n.children.includes('选择此历史会话'));
- assert.equal(picks[1].props.disabled,true);assert.ok(!picks[0].props.disabled);
- picks[0].props.onClick();await ui.flush();assert.equal(inputOf(ui.tree,'vox-history-id').props.value,nativeId);
- assert.equal(host.calls.filter(c=>c.method==='action').length,1,'select is not grant');
- await button(his(),'授权该会话').props.onClick();await ui.flush();
- assert.equal(host.calls.filter(c=>c.method==='action').at(-1).payload.sourceId,nativeId);
- assert.ok(textOf(his()).includes('已保存的历史授权（2）'));
- assert.equal(inputOf(ui.tree,'vox-bind-target'),undefined);
+ assert.ok(!textOf(ui.tree).includes('migrated-workspace-grant'));assert.equal(host.calls.filter(c=>c.method==='session-catalog').length,0);
+ assert.ok(textOf(his()).includes('全局历史检索 开'));assert.equal(inputOf(ui.tree,'vox-bind-target'),undefined);
  assert.ok(textOf(ui.tree).includes('人工录入 / 纠正（设置）'));
  const wipe=()=>nodes(ui.tree).find(n=>n.type==='details'&&textOf(n.children[0])==='永久删除全部小紫记忆');
- assert.ok(textOf(wipe()).includes('包含合并前“个人”和各工作区'));assert.ok(textOf(wipe()).includes('保留 3 个小紫会话绑定、2 个历史授权'));
+ assert.ok(textOf(wipe()).includes('包含合并前“个人”和各工作区'));assert.ok(textOf(wipe()).includes('保留 3 个小紫会话绑定、旧历史授权记录、全局历史授权'));
  assert.ok(textOf(wipe()).includes('3 条候选'));assert.ok(button(wipe(),'永久删除全部小紫记忆').props.disabled);
  inputOf(ui.tree,'vox-memory-wipe-confirm').props.onChange({target:{value:'DELETE'}});await ui.flush();
  await button(wipe(),'永久删除全部小紫记忆').props.onClick();await ui.flush();
  assert.deepEqual(host.calls.filter(c=>c.method==='action').at(-1).payload,{type:'wipe',scope:personal,scopeContract:6,confirmText:'DELETE'});
- assert.ok(textOf(bind()).includes('自动默认绑定（1）'));assert.ok(textOf(his()).includes('已保存的历史授权（2）'));
- assert.equal(inputOf(ui.tree,'vox-memory-wipe-confirm').props.value,'');ui.unmount();
+ assert.ok(textOf(bind()).includes('自动默认绑定（1）'));assert.ok(textOf(his()).includes('全局历史检索 开'));
+ assert.equal(state.historyPolicy.enabled,true);assert.equal(inputOf(ui.tree,'vox-memory-wipe-confirm').props.value,'');ui.unmount();
 });
 
 test('owner can dismiss the safe migration note without changing switches or history grants',async()=>{
@@ -278,7 +254,7 @@ test('owner can dismiss the safe migration note without changing switches or his
  const host=mockHost({state,action:p=>{assert.deepEqual(p.type,'dismiss-scope-migration');state.scopeMigration.dismissed=true;return {ok:true,value:{}}}});
  const first=mount(host);try{
   await first.flush();const guide=()=>inputOf(first.tree,'vox-memory-switch-guide');
-  assert.ok(textOf(guide()).includes('这些旧会话的助手与历史授权不一致'));assert.ok(textOf(guide()).includes('legacy-fixture-id'));
+  assert.ok(textOf(guide()).includes('这是此前统一记忆迁移留下的复核记录'));assert.ok(textOf(guide()).includes('legacy-fixture-id'));
   assert.equal(host.calls.some(c=>c.method==='action'),false);await button(guide(),'知道了，不再提示').props.onClick();await first.flush();assert.ok(!textOf(guide()).includes('legacy-fixture-id'));
  }finally{first.unmount()}
  const after=mount(host);try{await after.flush();assert.ok(!textOf(after.tree).includes('legacy-fixture-id'));assert.equal(host.calls.filter(c=>c.method==='action').length,1)}finally{after.unmount()}

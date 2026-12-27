@@ -127,10 +127,8 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState('');
       const [editing, setEditing] = useState(null);
       const [deleting, setDeleting] = useState(null);
-      const [sourceId,setSourceId]=useState('');
-      const [catalogs,setCatalogs]=useState({}),[catalogQueries,setCatalogQueries]=useState({history:''});
       const [localFeedback,setLocalFeedback]=useState({});
-      const catalogFlights=useRef(new Map());
+      const [historyReview,setHistoryReview]=useState(null),historyFlight=useRef(false);
       const [review,setReview]=useState(false);
       const [organizationStatus,setOrganizationStatus]=useState(null);
       const [organizationPollError,setOrganizationPollError]=useState(null);
@@ -143,12 +141,13 @@ window.__ModuleLoader__.load({
       const [addKind, setAddKind] = useState('preference');
       const [instructionText, setInstructionText] = useState('');
       const [wipeText, setWipeText] = useState('');
-      const [historyOpen,setHistoryOpen]=useState(true),[recordsOpen,setRecordsOpen]=useState(true);
+      const [recordsOpen,setRecordsOpen]=useState(true);
       const [chatTools,setChatTools]=useState(null),[chatToolsLoading,setChatToolsLoading]=useState(true);
       const [chatToolsFeedback,setChatToolsFeedback]=useState(null),[chatToolsReadError,setChatToolsReadError]=useState('');
       const [chatToolsReview,setChatToolsReview]=useState(null),[chatToolsBusy,setChatToolsBusy]=useState(false);
       const [chatToolsReload,setChatToolsReload]=useState(0),chatToolsFlight=useRef(null),chatToolsConsent=useRef(null);
       useEffect(()=>subscribe?.(()=>setReload(v=>v+1)),[subscribe]);
+      useEffect(()=>{if(historyReview!==null&&historyReview!==state?.historyPolicy?.revision)setHistoryReview(null)},[historyReview,state?.historyPolicy?.revision]);
       // A saved config is not evidence that a particular live Agent has reloaded.
       // Only a successful action in this mounted view can prompt for a restart.
       useEffect(()=>{
@@ -302,28 +301,6 @@ window.__ModuleLoader__.load({
       function publishLocal(area,text,isError=false,viewScope=scope){
         setLocalFeedback(previous=>({...previous,[area]:{scope:viewScope,text,isError}}));
       }
-      function stopCatalogs(){
-        for(const request of catalogFlights.current.values())request.abort();
-        catalogFlights.current.clear();
-      }
-      useEffect(()=>()=>stopCatalogs(),[scope]);
-      async function loadCatalog(purpose){
-        const previous=catalogFlights.current.get(purpose);
-        previous?.abort();
-        const request=new AbortController(),viewScope=scope;
-        catalogFlights.current.set(purpose,request);
-        setCatalogs(old=>({...old,[purpose]:{scope:viewScope,loading:true}}));
-        try{
-          const response=await callHost('session-catalog',{scope:viewScope,purpose,query:catalogQueries[purpose]??''},request.signal);
-          if(request.signal.aborted||catalogFlights.current.get(purpose)!==request)return;
-          if(response?.ok)setCatalogs(old=>({...old,[purpose]:{scope:viewScope,value:response.value}}));
-          else setCatalogs(old=>({...old,[purpose]:{scope:viewScope,error:response?.error?.message??'读取会话列表失败。可以手动填写 ID。'}}));
-        }catch{
-          if(!request.signal.aborted&&catalogFlights.current.get(purpose)===request)setCatalogs(old=>({...old,[purpose]:{scope:viewScope,error:'读取会话列表失败。可以手动填写 ID。'}}));
-        }finally{
-          if(catalogFlights.current.get(purpose)===request)catalogFlights.current.delete(purpose);
-        }
-      }
       async function copySessionId(id,area){
         try{
           if(typeof navigator==='undefined'||!navigator.clipboard?.writeText)throw Error('clipboard unavailable');
@@ -352,8 +329,17 @@ window.__ModuleLoader__.load({
           if(area)publishLocal(area,'连接中断，请刷新核对操作结果。',true);
           else setError(cause?.message ?? String(cause));
         } finally {
+          if(payload.type==='set-history-policy')setReload(v=>v+1);
           setBusy('');
         }
+      }
+
+      async function changeHistory(enabled,revision){
+        if(historyFlight.current||busy||!state?.historyPolicy?.available||state.historyPolicy.revision!==revision)return;
+        if(enabled&&historyReview!==revision)return;
+        historyFlight.current=true;setHistoryReview(null);
+        try{await act({type:'set-history-policy',enabled,expectedRevision:revision,...(enabled?{confirm:true}:{})},null,'history')}
+        finally{historyFlight.current=false}
       }
 
       if (!state && loading) {
@@ -362,7 +348,7 @@ window.__ModuleLoader__.load({
       if (!state) {
         return h('div', {className: 'vox-memory-page'},
           h('style', null, CSS),
-          h('div', {className: 'vox-memory-head'}, h('h1', null, '小紫记忆'), h('p', {className: 'vox-memory-subtle'}, '桌面伙伴能记住哪些事，由你在这里决定。')),
+          h('div', {className: 'vox-memory-head'}, h('h1', null, '小紫记忆配置'), h('p', {className: 'vox-memory-subtle'}, '桌面伙伴能记住哪些事，由你在这里决定。')),
           h('div', {className: 'vox-memory-alert', role: 'alert'}, error || '无法读取记忆状态。'),
           h('div', {className: 'vox-memory-gap'}),
           h('button', {type: 'button', className: 'vox-memory-btn', onClick: () => setReload((v) => v + 1)}, '重试'));
@@ -372,7 +358,7 @@ window.__ModuleLoader__.load({
       const records = state.records.filter((record) => record.scope === scope);
       const pending = state.candidates.filter((candidate) => candidate.scope === scope);
       const bindings=state.bindings.filter(binding=>binding.scope===scope);
-      const grants=(state.grants??[]).filter(g=>g.scope===scope);
+      const historyPolicy=state.historyPolicy??{available:false,enabled:false};
       const workspaces=state.workspaces??[];
       const labelFor=value=>scopeName(value,workspaces);
       const preview = state.previews[scope] ?? '';
@@ -380,54 +366,14 @@ window.__ModuleLoader__.load({
       const currentRequest=organizationRequest?.scope===scope?organizationRequest:null;
       const orgRunning=orgState?.active===true||busy==='organize'&&currentRequest!==null;
       const disabled = busy !== ''||orgRunning;
-      const catalogFor=purpose=>catalogs[purpose]?.scope===scope?catalogs[purpose]:null;
-      const metaFor=(purpose,id)=>{
-        const value=catalogFor(purpose)?.value;
-        return [...(value?.items??[]),...(value?.related??[])].find(r=>r.id===id);
-      };
       const localView=area=>{
         const feedback=localFeedback[area];
         return feedback?.scope===scope&&feedback.text?h('p',{className:feedback.isError?'vox-memory-alert':'vox-memory-notice',role:feedback.isError?'alert':'status'},feedback.text):null;
       };
-      const workspaceText=(id,title)=>id?(title?'工作区 · '+title:labelFor('workspace:'+encodeURIComponent(id))):'未归属工作区';
       function sessionIdView(id,area){
         return h('div',{className:'vox-memory-row'},
           h('code',{className:'vox-memory-mono',style:{userSelect:'text'},title:id},id),
           h('button',{type:'button',className:'vox-memory-btn',onClick:()=>copySessionId(id,area)},'复制 ID'));
-      }
-      function historyPicker(){
-        const purpose='history',catalog=catalogFor(purpose),result=catalog?.value;
-        return h('details',{className:'vox-memory-notice'},
-          h('summary',null,'从宿主会话列表选择'),
-          h('p',{className:'vox-memory-help'},'这里只显示会话信息，不检索聊天正文。选择后，点“授权该会话”才会开启检索。'),
-          h('div',{className:'vox-memory-row'},
-            h('input',{className:'vox-memory-input','aria-label':'筛选 DSH 会话',placeholder:'按标题、完整 ID、工作区筛选',maxLength:160,value:catalogQueries.history,disabled,onChange:e=>setCatalogQueries({history:e.target.value})}),
-            h('button',{type:'button',className:'vox-memory-btn',disabled:disabled||catalog?.loading===true,onClick:()=>loadCatalog(purpose)},catalog?.loading?'读取会话列表中…':'查找 DSH 会话')),
-          catalog?.error?h('p',{className:'vox-memory-alert',role:'alert'},catalog.error):null,
-          result?h('p',{className:'vox-memory-help'},'找到 '+result.total+' 项，显示 '+result.items.length+' 项。'+(result.total>result.items.length?'请用完整 ID 或标题进一步筛选。':'')):null,
-          result?.items?.map(row=>h('div',{key:row.id,className:'vox-memory-item'},
-            h('div',{className:'vox-memory-row'},h('strong',null,row.title??'未命名会话'),
-              h('span',{className:'vox-memory-badge'},roleName(row.role)),
-              h('span',{className:'vox-memory-badge'},row.archived?'已归档':row.running?'正在运行':row.agentAvailable?'已打开':'未打开 / 已保存'),
-              grants.some(g=>g.sourceId===row.id)?h('span',{className:'vox-memory-badge'},'已保存授权'):null),
-            h('p',{className:'vox-memory-help'},workspaceText(row.workspaceId,row.workspaceTitle)+(row.reason?' · '+row.reason:'')),
-            sessionIdView(row.id,purpose),
-            h('button',{type:'button',className:'vox-memory-btn vox-memory-btn-primary',disabled:disabled||!row.selectable,
-              onClick:()=>{setSourceId(row.id);publishLocal(purpose,'已选择会话 ID，尚未授权。');}},'选择此历史会话'))));
-      }
-      function grantView(g){
-        const info=(state.grantAvailability??[]).find(v=>v.scope===scope&&v.sourceId===g.sourceId),meta=metaFor('history',g.sourceId);
-        return h('div',{className:'vox-memory-item',key:g.sourceId},
-          h('div',{className:'vox-memory-row'},h('strong',null,meta?.title??info?.title??g.title??'历史来源'),
-            h('span',{className:'vox-memory-badge'},g.defaulted||g.mode==='default'||info?.defaulted?'默认检索来源':'已保存授权'),
-            (info?.effective===false||info?.enabled===false)?h('span',{className:'vox-memory-badge'},'暂不可检索'):null,
-            info?.archived===true?h('span',{className:'vox-memory-badge'},'已归档'):null),
-          sessionIdView(g.sourceId,'history'),
-          h('p',{className:'vox-memory-help'},'来源工作区 '+workspaceText(g.workspace,info?.workspaceTitle)+(g.grantedAt!=null?' · 授权于 '+dateOf(g.grantedAt):'')),
-          info?.reason?h('p',{className:'vox-memory-help'},info.reason):null,
-          info?.workspaceMatches===false?h('p',{className:'vox-memory-help'},'与原授权工作区不一致；读取时会拒绝，授权记录仍可撤销。'):null,
-          info?.assistantRequired?h('p',{className:'vox-memory-help'},'本会话已开启「紫 · 助手」。请先在会话中关闭助手，再撤销检索授权。'):null,
-          h('button',{type:'button',className:'vox-memory-btn',disabled:disabled||info?.assistantRequired===true,title:info?.assistantRequired?'先关闭此会话的「紫 · 助手」，再撤销检索授权。':undefined,onClick:()=>act({type:'revoke-history',scope,sourceId:g.sourceId},null,'history')},'撤销授权'));
       }
       function bindingView(b){
         const m=(state.bindingAvailability??[]).find(v=>v.sessionId===b.sessionId);
@@ -542,7 +488,7 @@ window.__ModuleLoader__.load({
         h('style', null, CSS+CONTROL_CSS),
         h('header', {className: 'vox-memory-head'},
           h('span', {className: 'vox-memory-kicker'}, 'VOX MEMORY'),
-          h('h1', null, '小紫记忆'),
+          h('h1', null, '小紫记忆配置'),
           h('p', {className: 'vox-memory-subtle'}, '这里是你允许小紫长期记住的资料。事实、偏好和显式指令分开保存；未确认的模型提案不会生效。')),
         error ? h('div', {className: 'vox-memory-alert', role: 'alert'}, error) : null,
         notice ? h('div', {className: 'vox-memory-notice', role: 'status'}, notice) : null,
@@ -554,27 +500,44 @@ window.__ModuleLoader__.load({
             h('span', null, `${records.length} 条生效记忆`),
             h('span', null, `${pending.length} 条待确认提案`),
             h('span', null, `${bindings.length} 个小紫会话绑定`),
-            h('span',null,`${grants.length} 个已保存历史授权`)),
+            h('span',null,'全局历史检索 '+(historyPolicy.enabled?'开':'关'))),
           h('details', {style: {marginTop: '12px'}},
             h('summary', {className: 'vox-memory-help'}, '下一次会带入上下文的原文'),
             preview
               ? h('pre', {className: 'vox-memory-preview'}, preview)
               : h('p', {className: 'vox-memory-help'}, '目前没有可加入上下文的长期记忆。'))),
         h('section',{id:'vox-memory-switch-guide',className:'vox-memory-card'},
-          h('h2',null,'会话里的两个开关'),
-          h('p',null,h('strong',null,'紫 · 检索：'),'允许其他已开启「紫 · 助手」的会话按需检索本会话的历史。单开检索不会让本会话学习或使用长期记忆。'),
-          h('p',null,h('strong',null,'紫 · 助手：'),'让本会话使用小紫长期记忆、学习新事实和偏好，并按需检索已授权的会话。开启助手会同时开启检索；关闭助手后，检索仍开，可单独关闭。'),
-          h('p',{className:'vox-memory-help'},'普通新会话默认双关，小紫专属入口默认双开。所有会话使用同一份小紫记忆，不改变 DSH 工作区、原生模式或原生工具权限。'),
+          h('h2',null,'会话内的紫 · 助手'),
+          h('p',null,'开启后，本会话使用小紫长期记忆，并学习本会话中新说出的符合规则的事实与偏好。仅在下方全局历史检索得到授权时，才可按需检索其他可访问会话。'),
+          h('p',{className:'vox-memory-help'},'普通新会话默认助手关闭，小紫专属入口默认助手开启。助手、麦克风和全局历史授权相互独立，不改变 DSH 工作区、原生模式或原生工具权限。'),
           state.scopeMigration?.disabledAssistantCount>0&&!state.scopeMigration.dismissed?h('div',{className:'vox-memory-notice'},
             h('strong',null,'有 '+state.scopeMigration.disabledAssistantCount+' 个旧会话需要重新确认'),
-            h('p',null,'这些旧会话的助手与历史授权不一致。为不扩大权限，无法确认的助手不会开启；原有来源授权可在此核对。如需继续使用，请在相应会话重新开启「紫 · 助手」。'),
+            h('p',null,'这是此前统一记忆迁移留下的复核记录。已关闭的助手不会随新全局授权自动开启；如需继续使用，请在相应会话重新开启「紫 · 助手」。'),
             state.scopeMigration.reviewSessionIds?.length?h('details',null,h('summary',null,'查看受影响的会话 ID'),...state.scopeMigration.reviewSessionIds.map(id=>h('p',{key:id,className:'vox-memory-mono'},id))):null,
             h('button',{type:'button',className:'vox-memory-btn',disabled,onClick:()=>act({type:'dismiss-scope-migration'},null,'migration')},'知道了，不再提示'),
             localView('migration')):null),
+        h('section',{id:'vox-memory-global-history',className:'vox-memory-card'},
+          h('h2',null,'DSH 全局历史检索'),
+          h('p',null,'默认关闭；开启后，已启用「紫 · 助手」的会话可按需检索所有你有权访问的顶层原生会话。范围包括普通和小紫、新旧、跨工作区的会话，以及宿主允许读取的归档会话。'),
+          h('p',{className:'vox-memory-help'},'已删除、宿主不可访问、子会话或派生会话、私有归属无法核实的会话不在范围内；隐藏正文、非可见字段不会返回。检索原文不等于自动学习整段历史。未指明会话时每次最多扫描最近 24 个候选；给出完整会话 ID 时可定向核实更早会话。授权范围不等于每次穷尽所有记录。'),
+          h('p',{className:'vox-memory-help'},'关闭后立即停用小紫历史检索，不删除原会话、记忆或已经显示的引文，也不影响 DSH 自身的当前会话上下文、原生检索或本地文件权限。旧逐会话授权记录保留，仅供兼容，不再决定检索范围。'),
+          !historyPolicy.available?h('p',{role:'alert',className:'vox-memory-alert'},'无法核实全局授权设置；小紫历史检索保持关闭。'):null,
+          historyPolicy.saveFailed?h('p',{role:'alert',className:'vox-memory-alert'},'上次授权保存未确认，本次运行历史检索暂时保持关闭。请先重试并核对持久状态。'):null,
+          h('div',{className:'vox-memory-row'},
+            h('button',{type:'button',role:'switch','aria-label':'全局历史检索','aria-checked':!!historyPolicy.enabled,disabled:disabled||loading||historyPolicy.pending||!historyPolicy.available,
+              className:'vox-memory-btn',onClick:()=>historyPolicy.enabled||historyPolicy.saveFailed&&historyPolicy.savedEnabled?changeHistory(false,historyPolicy.revision):setHistoryReview(historyPolicy.revision)},
+              busy==='set-history-policy'||historyPolicy.pending?'正在保存…':historyPolicy.enabled?'全局历史检索 开':historyPolicy.saveFailed&&historyPolicy.savedEnabled?'重试保存关闭':'全局历史检索 关')),
+          historyReview!==null&&historyReview===historyPolicy.revision&&!historyPolicy.enabled?h('div',{className:'vox-memory-notice'},
+            h('strong',null,'确认允许小紫检索所有可访问原生会话？'),
+            h('p',null,'这比之前逐会话授权的范围更广。只有点击下方确认后才会开启；以后可随时关闭。'),
+            h('div',{className:'vox-memory-row'},
+              h('button',{type:'button',className:'vox-memory-btn vox-memory-btn-primary',disabled:disabled||loading||!historyPolicy.available,onClick:()=>changeHistory(true,historyReview)},'确认开启全局历史检索'),
+              h('button',{type:'button',className:'vox-memory-btn',disabled,onClick:()=>setHistoryReview(null)},'取消'))):null,
+          localView('history')),
         h('section',{id:'vox-memory-chat-tools',className:'vox-memory-card'},
           h('h2',null,'允许原生对话模式调用小紫检索工具'),
           h('p',null,'仅配置 DSH 原生“对话模式”允许调用哪些工具，不会为任何会话打开助手或授予历史访问权。'),
-          h('p',{className:'vox-memory-help'},'本会话要开启「紫 · 助手」，历史来源会话要开启「紫 · 检索」。已运行的 Agent 使用的工具名单与下方保存的配置可能不同。'),
+          h('p',{className:'vox-memory-help'},'本会话须开启「紫 · 助手」；使用 vox_history_search 还须开启全局历史检索。已运行的 Agent 使用的工具名单与下方保存的配置可能不同。关闭全局授权不会变更原生工具配置。'),
           h('p',{role:'status'},chatToolsLoading?'正在核对当前 DSH 配置…':chatToolsLabels[chatTools?.state]??'状态待核实'),
           chatTools?.profile?h('p',{className:'vox-memory-help'},'配置范围：'+chatTools.profile):null,
           chatTools?.available?h('div',null,
@@ -590,7 +553,7 @@ window.__ModuleLoader__.load({
           chatToolsReview?h('div',{className:'vox-memory-notice'},
             h('p',null,chatToolsReview.enabled?'确认仅新增以下工具到当前 DSH 原生对话模式：':'确认仅移除本插件管理的以下已允许工具：'),
             h('p',{className:'vox-memory-mono'},chatToolsReview.names.join('、')||'无（仅核对或恢复插件管理状态，不改变其他工具）'),
-            h('p',{className:'vox-memory-help'},'保留原先已有的工具权限和聊天记录、记忆、监听授权。此操作会持久保存到当前 DSH 配置。'),
+            h('p',{className:'vox-memory-help'},'保留原先已有的工具权限和聊天记录、记忆和全局历史授权。此操作会持久保存到当前 DSH 配置。'),
             h('div',{className:'vox-memory-row'},
               h('button',{type:'button',className:'vox-memory-btn vox-memory-btn-primary',disabled:chatToolsLoading||chatToolsBusy||disabled||chatTools?.revision!==chatToolsReview.revision,onClick:configureChatTools},chatToolsReview.enabled?'确认开启检索支持':'确认恢复原配置'),
               h('button',{type:'button',className:'vox-memory-btn',disabled:chatToolsBusy,onClick:cancelChatToolsReview},'取消'))):
@@ -605,20 +568,6 @@ window.__ModuleLoader__.load({
             h('button',{type:'button',className:'vox-memory-btn',disabled,onClick:()=>setReview(false)},'取消')):
             h('button',{type:'button',className:'vox-memory-btn',disabled:disabled||!orgState||!state.model||!records.some(r=>r.kind!=='instruction'),onClick:()=>setReview(true)},orgRunning?'整理进行中…':'去重 / 去矛盾'),
           ...organizationFeedback),
-        h('details',{id:'vox-memory-history-drawer',className:'vox-memory-card',open:historyOpen,onToggle:e=>setHistoryOpen(e.currentTarget.open)},
-          h('summary',{className:'vox-drawer-heading'},'DSH 历史访问授权（'+grants.length+'）'),
-          h('p',null,'这里与会话中的「紫 · 检索」管理同一份来源授权。历史检索只在需要时读取可见消息，不会将整段历史写入长期记忆。'),
-          h('p',{className:'vox-memory-help'},'普通会话默认不作为来源。归档不会自动授权；不可用的会话不会被读取。关闭授权不影响已经显示的引文。'),
-          state.grantsMetadataUnavailable?h('p',{className:'vox-memory-alert',role:'alert'},'暂时无法核对默认监听来源，以下保留已保存的授权记录；请刷新后重试。'):null,
-          historyPicker(),
-          h('label',{htmlFor:'vox-history-id'},'DSH 会话 ID（也可手动填写）'),
-          h('input',{id:'vox-history-id',className:'vox-memory-input',autoComplete:'off',value:sourceId,disabled,onChange:e=>{setSourceId(e.target.value);publishLocal('history','');},placeholder:'从 DSH 复制完整会话 ID'}),
-          h('button',{type:'button',className:'vox-memory-btn vox-memory-btn-primary',disabled:disabled||!sourceId.trim(),onClick:()=>act({type:'grant-history',scope,sourceId:sourceId.trim()},()=>setSourceId(''),'history')},'授权该会话'),
-          localView('history'),
-          h('h3',null,'已保存的历史授权（'+grants.length+'）'),
-          grants.length?grants.map(grantView):h('p',{className:'vox-memory-help'},'尚无授权。普通会话默认不会被小紫读取。'),
-          h('p',{className:'vox-memory-help'},'撤销只阻止今后回顾，不删除原生会话、记忆或已经显示的引文。')),
-
         inactive.length?h('details',{className:'vox-memory-card'},h('summary',null,'已撤回的记忆（'+inactive.length+'）'),inactive.map(recordView)):null,
         pending.length
           ? h('section', {className: 'vox-memory-card'},
@@ -693,7 +642,7 @@ window.__ModuleLoader__.load({
           h('ul',{className:'vox-memory-help'},
             h('li',null,records.length+' 条生效记忆 + '+inactive.length+' 条已撤回 / 失效记忆，以及它们的全部修订。'),
             h('li',null,(state.wipeCounts?.[scope]?.candidates??pending.length)+' 条候选（含历史候选）及 '+(state.wipeCounts?.[scope]?.writes??'所有')+' 条记忆写入副本；排队未处理的记忆也会清除。'),
-            h('li',null,'保留 '+bindings.length+' 个小紫会话绑定、'+grants.length+' 个历史授权及 DSH 原生会话。'),
+            h('li',null,'保留 '+bindings.length+' 个小紫会话绑定、旧历史授权记录、全局历史授权及 DSH 原生会话。'),
             h('li',null,'保留整理运行的安全状态账本和无原文的防重复标记。将来新的小紫会话陈述仍可学习。')),
           h('p',{className:'vox-memory-help'},'计数为最近刷新时的状态，确认后永久删除这个记忆库中的全部记忆。不是删除聊天记录或撤销历史授权。'),
           h('label', {htmlFor: 'vox-memory-wipe-confirm', className: 'vox-memory-help'}, '输入 DELETE 以确认'),
@@ -711,7 +660,7 @@ window.__ModuleLoader__.load({
 
     const CONTROL_CSS=`
       .vox-session-controls { display:inline-flex; align-items:center; flex-wrap:nowrap; white-space:nowrap; column-gap:4px; min-width:0; max-width:100%; font-size:12px; line-height:1.3; color:var(--dsw-alias-label-primary); }
-      .vox-session-controls button { box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; min-height:26px; background:var(--dsw-alias-bg-base); color:inherit; border:1px solid var(--dsw-alias-border-l2); border-radius:6px; font:inherit; padding:2px 6px; }
+      .vox-session-controls button { box-sizing:border-box; display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; height:26px; min-height:26px; background:var(--dsw-alias-bg-base); color:inherit; border:1px solid var(--dsw-alias-border-l2); border-radius:6px; font:inherit; padding:2px 6px; }
       .vox-session-controls button[role="switch"] { min-width:6.2em; }
       .vox-session-controls button:not(:disabled) { cursor:pointer; }
       .vox-session-controls button[aria-checked="true"] { color:var(--dsw-alias-brand-primary); border-color:var(--dsw-alias-brand-primary); }
@@ -761,7 +710,7 @@ window.__ModuleLoader__.load({
       },[callHost,sessionId,nativePreset,running,workspaceStamp,removed,version]);
       useEffect(()=>()=>{mutation.current?.abort();mutation.current=null},[sessionId]);
       async function change(type,enabled){
-        if(mutation.current||loading||!snapshot?.exists||!(type==='set-source'?sourceWritable:receiverWritable))return;
+        if(mutation.current||loading||!snapshot?.exists||!receiverWritable)return;
         const controller=new AbortController();mutation.current=controller;setBusy(type);setFeedback(null);
         try{
           const result=await callHost('action',{type,sessionId,scope:'personal',enabled},controller.signal);
@@ -774,69 +723,30 @@ window.__ModuleLoader__.load({
         h('span',{className:'vox-session-error',role:'alert'},readError),
         h('button',{type:'button',onClick:refresh},'重试读取权限'));
       if(!snapshot?.exists)return loading?h('div',{className:'vox-session-controls','aria-busy':true,'aria-label':'正在核实小紫权限'},h('style',null,CONTROL_CSS),h('span',{className:'vox-controls-placeholder','aria-hidden':true})):null;
-      const source=snapshot.source??{},receiver=snapshot.receiver??{};
-      const sourceOn=source.enabled===true||source.scopes?.includes('personal')===true||source.storedScopes?.includes('personal')===true;
+      const receiver=snapshot.receiver??{};
       const receiverOn=receiver.enabled===true||receiver.storedEnabled===true;
       const blocked=loading||busy!=='';
-      const sourceWritable=!receiverOn&&!source.assistantRequired&&snapshot.canToggleSource===true&&(sourceOn||source.allowedScopes?.includes('personal')===true);
       const receiverWritable=snapshot.canToggleReceiver===true&&(receiverOn||(!running&&receiver.allowedScopes?.includes('personal')===true));
       const controls=h('div',{className:'vox-session-controls',role:'group','aria-label':'本会话的小紫权限','aria-busy':!!blocked,'data-vox-memory-seat':seat},
         h('style',null,CONTROL_CSS),
-        h('button',{type:'button',role:'switch','aria-label':'紫 · 检索','aria-checked':sourceOn,
-          title:receiverOn?'关闭「紫 · 助手」后可单独关闭检索':'允许已开启紫 · 助手的会话检索本会话',
-          disabled:blocked||!sourceWritable,onClick:()=>change('set-source',!sourceOn)},'紫 · 检索 '+(sourceOn?'开':'关')),
         h('button',{type:'button',role:'switch','aria-label':'紫 · 助手','aria-checked':receiverOn,
-          title:running&&!receiverOn?'当前轮次结束后可开启助手':'让本会话使用小紫记忆并检索已授权历史',
+          title:running&&!receiverOn?'当前轮次结束后可开启助手':'让本会话使用小紫长期记忆；历史检索服从全局授权',
           disabled:blocked||!receiverWritable,onClick:()=>change('set-receiver',!receiverOn)},'紫 · 助手 '+(receiverOn?'开':'关')));
       return feedback?.error?h('div',{className:'vox-session-result'},controls,h('p',{role:'alert'},feedback.text)):controls;
     }
 
-    function ListenerPanel({callHost,subscribe,openSession,stamp}) {
-      const [snapshot,setSnapshot]=useState(null),[loading,setLoading]=useState(true),[error,setError]=useState('');
-      const [version,refresh]=useChanges(subscribe);
-      useEffect(()=>{
-        let live=true;const controller=new AbortController();setLoading(true);setError('');
-        callHost('list-listeners',null,controller.signal).then(result=>{
-          if(!live)return;
-          if(result?.ok)setSnapshot(result.value);
-          else{setSnapshot(null);setError(result?.error?.message??'无法读取监听会话。')}
-        }).catch(()=>{if(live){setSnapshot(null);setError('无法读取监听会话，请重试。')}}).finally(()=>{if(live)setLoading(false)});
-        return()=>{live=false;controller.abort()};
-      },[callHost,stamp,version]);
-      const rows=[...(snapshot?.items??[])].sort((a,b)=>(Number(b.updatedAt)||0)-(Number(a.updatedAt)||0)||String(a.id).localeCompare(String(b.id)));
-      return h('div',{className:'vox-listener-page'},h('style',null,CSS+CONTROL_CSS),
-        h('div',{className:'vox-listener-content'},
-          h('header',{className:'vox-memory-head'},h('h1',null,'小紫监听'),
-            h('p',{className:'vox-memory-subtle'},'已开启「紫 · 检索」的会话，按最近活动排序。会话仍保留在原来的 DSH 工作区。')),
-          h('div',{className:'vox-memory-row'},
-            h('button',{type:'button',className:'vox-memory-btn',disabled:loading,onClick:refresh},'刷新监听列表')),
-          error?h('p',{className:'vox-memory-alert',role:'alert'},error):null,
-          h('section',{className:'vox-memory-card','aria-label':'检索来源'},
-            h('h2',null,'会话（'+rows.length+'）'),
-            loading?h('p',{role:'status',className:'vox-memory-help'},'正在同步监听会话…'):null,
-            !loading&&snapshot&&rows.length===0?h('p',{className:'vox-memory-help'},'尚无开启监听的可用会话。'):null,
-            ...rows.map(r=>h('div',{className:'vox-listener-row',key:r.id},
-              h('div',null,h('strong',null,r.title??'未命名会话'),
-                h('p',{className:'vox-memory-help'},(r.workspaceTitle?'工作区 · '+r.workspaceTitle:r.workspaceId?'工作区 · '+r.workspaceId:'未归属工作区')+(r.archived?' · 已归档':'')+' · '+dateOf(r.updatedAt)),
-                h('code',{className:'vox-memory-mono',title:r.id},r.id)),
-              h('button',{type:'button',className:'vox-memory-btn',disabled:loading||r.archived===true,
-                title:r.archived?'宿主不允许直接打开已归档会话，请先用原生入口取消归档。':'打开原生 DSH 会话',
-                onClick:()=>{try{openSession(r.id)}catch{setError('宿主无法打开该会话，请刷新核对其状态。')}}},
-                r.archived?'已归档':'打开原会话'))))));
-    }
-
     function label() {
-      return typeof navigator !== 'undefined' && /^zh\b/i.test(navigator.language ?? '') ? '小紫记忆' : 'Vox Memory';
+      return typeof navigator !== 'undefined' && /^zh\b/i.test(navigator.language ?? '') ? '小紫记忆配置' : 'Vox Memory';
     }
 
     return {
-      inject: ['slots', 'connection', 'uiWorkspace'],
+      inject: ['slots', 'connection'],
       apply(ctx) {
-        // All three surfaces share one invalidation signal after an authorization
+        // Settings and session seats share one invalidation signal after an authorization
         // mutation. The persisted host state (never this signal) determines access.
         const listeners=new Set();
         const subscribe=fn=>{listeners.add(fn);return()=>listeners.delete(fn)};
-        const accessActions=new Set(['grant-history','revoke-history','bind-session','set-source','set-receiver']);
+        const accessActions=new Set(['bind-session','set-receiver','set-history-policy']);
         async function callHost(endpoint,payload,signal){
           try{return await ctx.connection.rpc.call('/vox-memory',endpoint,payload??null,signal??new AbortController().signal)}
           finally{
@@ -851,9 +761,6 @@ window.__ModuleLoader__.load({
             (s.items??[]).filter(w=>(w.sessionIds??[]).includes(sessionId)).map(w=>[w.workspaceId,w.title])]));
           return sessionId?h(SessionControls,{key:sessionId,callHost,subscribe,sessionId,nativePreset:preset,running,removed,workspaceStamp,seat}):null;
         }
-        function VirtualPanel(props){
-          return h(ListenerPanel,{callHost,subscribe,openSession:id=>ctx.uiWorkspace.openSession(id),stamp:nativeStamp(props)});
-        }
         function Section(props){
           return h(MemorySettings,{callHost,subscribe,stamp:nativeStamp(props)});
         }
@@ -862,13 +769,6 @@ window.__ModuleLoader__.load({
         // No registration replaces the preset selector, header or workspace tree.
         for(const name of ['conversation.hero.options','conversation.session.header.utilities']){
           ctx.slots.inject(name,()=>ctx.slots.register({name,id:'vox-memory-session-controls',order:75},props=>SessionSeat(props,name==='conversation.hero.options'?'hero':'header')));
-        }
-        const panelId='vox-memory-listeners';
-        if(typeof ctx.uiWorkspace?.openSession==='function'){
-          ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:panelId},VirtualPanel));
-          ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({
-            name:'sidebar.panellist',id:panelId,order:47,label:()=> '小紫监听',
-          },()=>h('svg',{width:20,height:20,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.6,'aria-hidden':true},h('path',{d:'M3 6h7l2 2h9v11H3z'}),h('path',{d:'M8 13h8M8 16h6'}))));
         }
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section', id: 'vox-memory', order: 30, label,

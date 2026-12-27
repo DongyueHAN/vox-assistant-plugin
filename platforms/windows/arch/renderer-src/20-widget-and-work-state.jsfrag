@@ -194,6 +194,7 @@ function mount({container=document.body,openWebSocket=hostSocket,avatarOptions, 
  if(link)link.addEventListener('load',dock,{once:true});requestAnimationFrame(dock);
  let voiceBox=null,voiceHome=null,voicePortal=null,voiceWhere=null;
  function show(on){
+   if(!on)liveVoice?.native?.onPanelClose?.();
    if(!on){if(!voicePortal)live?.collapse();if(gate.snapshot().active)finish()}
    if(!on){
      workspace?.reset();
@@ -257,6 +258,7 @@ function mount({container=document.body,openWebSocket=hostSocket,avatarOptions, 
      }
    },onLayout:dock,onMouth:value=>avatar?.setMouth(value),
      onPhase(next,text,active){
+       liveVoice.native?.onPhase?.(next,text,active);
        const subtitle=voiceWhere?.querySelector('[data-vp67-voice-subtitle]');
        if(subtitle)subtitle.textContent=active?text:'';
        lamp.hidden=!active&&next!=='error';lamp.textContent=next==='error'?'语音停止 · 麦关':['listening','capture','thinking','speaking'].includes(next)?'语音开启':'准备语音';
@@ -288,7 +290,7 @@ function mount({container=document.body,openWebSocket=hostSocket,avatarOptions, 
      dock();
    };
  }
- liveVoice?.native?.attach({live,host:voiceBox,widget:shell,open:()=>show(true),close:()=>show(false),mouth:value=>avatar?.setMouth(value)});
+ liveVoice?.native?.attach({live,host:voiceBox,widget:shell,open:()=>show(true),close:()=>show(false),mouth:value=>avatar?.setMouth(value),setSkin:next=>wear(next),setSound:value=>reminders?.setSound(value),setPress:value=>reminders?.setPress(value)});
  return {dispose,shell,connectReminders,open:()=>show(true),snapshot:gate.snapshot,voice:()=>live?.snapshot(),
    useVoicePortal,voiceRouteChanged:next=>live?.routeChanged(next),voiceCatalogue:(provider,models)=>live?.catalogueReady(provider,models)}
 }

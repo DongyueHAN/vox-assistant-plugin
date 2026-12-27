@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import protocol from './protocol.cjs';
 import link from './private-link.cjs';
-import {readOriginalMedia} from '../src/local-startup.js';
+import {readOriginalPortrait} from '../src/local-startup.js';
 
 const appFile=fileURLToPath(new URL('./main.cjs',import.meta.url));
 const exePath=p=>typeof p==='string'&&/^[a-z]:[\\/]/iu.test(p)&&!/[<>:"|?*\x00-\x1f]/u.test(p.slice(2))&&
@@ -37,7 +37,7 @@ function launch(exe,profile,key){
   return spawn(exe,[appFile,'--user-data-dir='+profile],{cwd:dirname(appFile),env,stdio:['ignore','pipe','ignore'],windowsHide:true,shell:false});
 }
 export function createDesktopPet({startup={},getSnapshot=()=>null,subscribeSnapshot=()=>()=>{},
-  invoke=()=>{},onVisibility=()=>{}},deps={}){
+  invoke=()=>{},onVisibility=()=>{},onArt=()=>{}},deps={}){
   // Overrides for isolated tests are passed as JS functions by the host only,
   // never deserialized from settings, the network, or a renderer.
   const validate=deps.verify??verify,launchChild=deps.launch??launch,allocate=deps.allocate??allocateProfile,
@@ -96,16 +96,22 @@ export function createDesktopPet({startup={},getSnapshot=()=>null,subscribeSnaps
         if(typeof g.unsub!=='function')throw Error('subscription');
       }catch{return close(g,'pet-source')}
       notify(true);
-      try{
-        const media=deps.media?deps.media():readOriginalMedia(startup.renderAssets,'windows');
-        if(media?.portrait)send(g,{t:'art',portrait:media.portrait});
-      }catch{/* verified art is optional; never try a substitute file */}
       try{publish(g,getSnapshot())}catch{close(g,'pet-source')}
+      if(!g.ending){
+        let portrait=null;
+        try{portrait=deps.media?deps.media()?.portrait:readOriginalPortrait(startup.renderAssets)}catch{}
+        g.artSent=typeof portrait==='string';
+        send(g,g.artSent?{t:'art',portrait}:{t:'art-none'});
+      }
       if(!g.ending&&!g.settled){g.settled=true;g.done({ok:true})}
       return;
     }
     if(!g.visible)return close(g,'pet-protocol');
     if(msg.t==='pulse'){g.seen=now();return}
+    if(msg.t==='art-status'&&['ready','unavailable','decode-error'].includes(msg.a)){
+      if(g.artReported)return;g.artReported=true;
+      try{onArt(g.artSent===true?msg.a:'unavailable')}catch{}return
+    }
     const action=msg.t==='action'&&protocol.parseAction(msg.a);
     if(!action)return close(g,'pet-protocol');
     // Emergency stop is never rate-limited by an earlier non-stop action.

@@ -15,6 +15,7 @@ function snapshot(obj={}) {
     userSpeaking:v.userSpeaking===true,assistantSpeaking:v.assistantSpeaking===true,
     paused:v.paused===true,thinking:v.thinking===true,wakeEnabled:v.wakeEnabled===true||(v.connected===true&&v.mode==='wake'),
     };
+  if(v.petSkin==='classic'||v.petSkin==='blob')out.petSkin=v.petSkin;
   if(v.petCaptionEnabled===true&&active&&typeof v.caption==='string'){
     const caption=Array.from(v.caption.slice(0,384).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu,' ').replace(/\s+/gu,' ').trim()).slice(0,60).join('');
     if(caption)out.caption=caption;

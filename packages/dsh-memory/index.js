@@ -12,6 +12,7 @@ import {createHistoryAccess,historyTool} from './src/dsh/recall.js';
 import {createSessionCatalog} from './src/dsh/session-catalog.js';
 import {createOrganizer} from './src/dsh/maintenance.js';
 import {memoryDomainSpec} from './src/dsh/schema.js';
+import {historyPolicyDomainSpec,createGlobalHistoryPolicy} from './src/dsh/global-history-policy.js';
 import {buildScopedMemoryTools} from './src/dsh/tools.js';
 import {MEMORY_RPC_CHANNEL, createMemoryAdmin} from './src/dsh/admin.js';
 import {createChatToolsConfig} from './src/dsh/chat-tools-config.js';
@@ -99,6 +100,13 @@ export async function apply(root, rawConfig = {}) {
   const receiverSettings=domain.table('receivers'),grantStore=domain.table('grants');
   const receiverMutations=new Map(),controlQueues=new Map();
   let disposed = false;
+  let policyDomain,historyPolicy;
+  const updateHistoryTools=()=>{for(const attachment of attachments.values())refreshHistoryTool(attachment)};
+  try{policyDomain=await root.storageDomain.open(historyPolicyDomainSpec);historyPolicy=createGlobalHistoryPolicy({table:policyDomain.table('policy'),onChanged:updateHistoryTools});}
+  catch(error){await policyDomain?.close().catch(()=>{});policyDomain=null;historyPolicy=createGlobalHistoryPolicy({onChanged:updateHistoryTools});logError(root,'global history policy unavailable; history remains disabled',error)}
+  // Preserve v6's disabled native-default decision as an upgrade hint only.
+  // Explicit receiver toggling thereafter is independent of legacy grants.
+  const legacyDefaultOff=new Set([...grantStore.entries()].map(([,g])=>g).filter(g=>g.scope===PERSONAL_SCOPE&&g.enabled===false).map(g=>g.sourceId));
 
   const presetOf=agent=>livePreset(agent,root.get?.('agentPresets'));
   const registry=()=>root.get?.('workspaceRegistry');
@@ -106,22 +114,8 @@ export async function apply(root, rawConfig = {}) {
   const bindingOf=id=>engine.bindingFor(id);
   const settingsOf=id=>receiverSettings.get(id);
   function roleOf(id,preset){
-    const policy=receiverPolicy({preset,binding:bindingOf(id),setting:settingsOf(id),defaultEnabled:config.presetBindings.includes(XIAOZI_PRESET)});
-    if(!policy.enabled)return policy;
-    const g=grantStore.get(grantKey(PERSONAL_SCOPE,id));
-    if(g?.enabled===false||(!g||g.mode==='default')&&preset!==XIAOZI_PRESET)return {...policy,enabled:false};
-    if(g){
-      // Stored identity anchors are not a workspace partition. A stale pin
-      // requires fresh user consent; never silently repin after a move.
-      const agent=root.agents.get(id);
-      if(agent){
-        let groups;
-        try{groups=registry()?.list().filter(w=>w.sessionIds.includes(id));}catch{}
-        if(!groups||groups.length>1||(groups[0]?.id??null)!==g.workspace||(agent.session.header.cwd??null)!==g.cwd)
-          return {...policy,enabled:false};
-      }
-    }
-    return policy;
+    return receiverPolicy({preset,binding:bindingOf(id),setting:settingsOf(id),
+      defaultEnabled:config.presetBindings.includes(XIAOZI_PRESET)&&!legacyDefaultOff.has(id)});
   }
   function privateScopeOf(id,observation){
     const binding=bindingOf(id),setting=settingsOf(id);
@@ -144,9 +138,9 @@ export async function apply(root, rawConfig = {}) {
     grants:domain.table('grants'),query:()=>root.get?.('sessionQuery'),workspace:registry,presetOf,
     bindingOf,listBindings:()=>engine.listBindings(),privateScopeOf,
     receiverOf:agent=>attachments.get(String(agent.id))?.agent===agent&&attachments.get(String(agent.id))?.currentScope()===true,
-    listSessionMetadata:metadata,
+    listSessionMetadata:metadata,globalPolicy:historyPolicy,
   });
-  const liveOwnerSession=agent=>!disposed&&!!agent&&root.agents.get(String(agent.id))===agent&&receiverHeaderAllowed(agent.session?.header);
+  const liveOwnerSession=agent=>!disposed&&!!agent&&root.agents.get(String(agent.id))===agent&&receiverHeaderAllowed(agent.session?.header)&&agent.session?.inheritedEventCount===0;
   const eligible=agent=>liveOwnerSession(agent)&&!receiverMutations.has(String(agent.id))&&
     !archived(String(agent.id))&&roleOf(String(agent.id),presetOf(agent)).enabled&&hasScope(String(agent.id),roleOf(String(agent.id),presetOf(agent)).scope);
 
@@ -158,7 +152,7 @@ export async function apply(root, rawConfig = {}) {
       const declarations=toolStep?.agent===agent?toolStep.declarations:agent.ctx?.tools?.getAll?.(agent);
       if(!Array.isArray(declarations))return {known:false,memory:false,history:false,program:false};
       const names=new Set(declarations.map(tool=>tool.name));
-      return {known:true,memory:names.has('vox_memory_search'),history:names.has('vox_history_search'),program:names.has('run_code')};
+      return {known:true,memory:names.has('vox_memory_search'),history:historyPolicy.read().enabled&&names.has('vox_history_search'),program:names.has('run_code')};
     }catch{return {known:false,memory:false,history:false,program:false};}
   }
 
@@ -220,30 +214,25 @@ export async function apply(root, rawConfig = {}) {
       if(enabled){
         if(!liveOwnerSession(agent)||!presetOf(agent)||archived(sessionId))throw new MemoryError('SCOPE_DENIED','请打开有效的未归档会话。');
         if(running(agent))throw new MemoryError('SESSION_BUSY','请在本轮完成后开启紫 · 助手。');
-        if(prior?.enabled&&roleOf(sessionId,presetOf(agent)).enabled)return {message:'紫 · 助手和紫 · 检索已开启。'};
+        if(prior?.enabled&&roleOf(sessionId,presetOf(agent)).enabled)return {message:'紫 · 助手已开启。'};
         const preset=presetOf(agent),record=receiverRecord(true,PERSONAL_SCOPE,agent,true);
         const still=()=>liveOwnerSession(agent)&&presetOf(agent)===preset&&!running(agent)&&!archived(sessionId);
         if(!bound)await engine.bindSession(sessionId,PERSONAL_SCOPE,{source:'user'});
         if(!still())throw new MemoryError('SESSION_BUSY','会话已变化，请在空闲时重试。');
-        const key=grantKey(PERSONAL_SCOPE,sessionId),journal=domain.table('couplings');
-        await journal.put(sessionId,{epoch:record.epoch,beforeGrant:grantStore.get(key)??null});
-        try{
-          await historyAccess.allowCurrent(PERSONAL_SCOPE,agent,signal);
-          signal?.throwIfAborted();
-          if(!still())throw new MemoryError('SESSION_BUSY','会话已变化，请在空闲时重试。');
-          await receiverSettings.put(sessionId,record);
-          if(!still()){
-            await receiverSettings.put(sessionId,receiverRecord(false,PERSONAL_SCOPE,agent,true));
-            throw new MemoryError('SESSION_BUSY','会话已变化，助手仍关闭。');
-          }
-        }finally{await settleCoupling(sessionId);}
-        return {message:'已开启紫 · 助手和紫 · 检索。'};
+        signal?.throwIfAborted();
+        await receiverSettings.put(sessionId,record);
+        if(!still()){
+          await receiverSettings.put(sessionId,receiverRecord(false,PERSONAL_SCOPE,agent,true));
+          throw new MemoryError('SESSION_BUSY','会话已变化，助手仍关闭。');
+        }
+        return {message:'已开启紫 · 助手。历史检索服从独立全局授权。'};
+
       }
       if(!agent&&!bound&&!prior)throw new MemoryError('NOT_FOUND','未找到此会话。');
       const hadPrivate=!!prior?.everEnabled||!!(agent&&roleOf(sessionId,presetOf(agent)).enabled)||bound?.source==='preset';
       await receiverSettings.put(sessionId,receiverRecord(false,PERSONAL_SCOPE,agent,hadPrivate));
       await discardQueued(sessionId);
-      return {message:'已关闭紫 · 助手。紫 · 检索可独立设置。'};
+      return {message:'已关闭紫 · 助手。全局历史检索设置未改变。'};
     });
   }
 
@@ -252,79 +241,55 @@ export async function apply(root, rawConfig = {}) {
     if(liveOwnerSession(agent)&&presetOf(agent)===XIAOZI_PRESET&&!bindingOf(id)&&!receiverMutations.has(id))
       await consider(agent);
   }
-  async function setSource(sessionId,scope,enabled,signal){
-    if(scope!==PERSONAL_SCOPE)throw new MemoryError('INVALID_SCOPE','记忆已经统一，请刷新小紫设置。');
-    await settleNativeBinding(sessionId);signal?.throwIfAborted();
-    return mutateReceiver(sessionId,async()=>{
-      const agent=root.agents.get(sessionId);
-      const setting=settingsOf(sessionId),binding=bindingOf(sessionId);
-      let preset=agent?presetOf(agent):null;
-      if(!enabled&&!agent&&binding&&(!setting||setting.enabled)){
-        // Revoking an ordinary source should not require either its contents
-        // or even a working native catalog. Only an ambiguous cold assistant
-        // needs a preset hint; default conservatively if metadata is unavailable.
-        try{preset=(await sessionCatalog.metadataOne(sessionId,signal))?.preset??null;}
-        catch(error){signal?.throwIfAborted();if(setting?.enabled||!setting&&binding.source==='preset')throw new MemoryError('ASSISTANT_REQUIRES_SOURCE','请先关闭该会话的助手，再撤销来源。');}
-      }
-      const assistant=roleOf(sessionId,preset).enabled;
-      if(!enabled&&assistant)throw new MemoryError('ASSISTANT_REQUIRES_SOURCE','请先关闭本会话的紫 · 助手，再关闭紫 · 检索。');
-      if(preset&&setting?.enabled&&!assistant){
-        // An invalidated source pin disabled the coupled receiver. Regranting
-        // the source alone must not restore that old assistant epoch.
-        await receiverSettings.put(sessionId,receiverRecord(false,PERSONAL_SCOPE,agent,true));
-      }
-      if(enabled)await historyAccess.allow(scope,sessionId,signal);
-      else await historyAccess.revoke(scope,sessionId,signal);
-      return {message:enabled?'已允许其他小紫助手按需检索此会话。':'已停止将此会话作为后续检索的来源。'};
-    },false);
-  }
-  async function effectiveGrants(signal){
-    const rows=await metadata(signal),result=[];
-    for(const row of rows){const required=roleOf(row.id,row.preset).enabled;for(const g of historyAccess.statusFor(row.id,row,bindingOf(row.id)).grants)result.push({...g,assistantRequired:required});}
-    return result;
-  }
-  const DEFAULT_LIST_NAME='小紫监听';
-  async function listListeners(signal){
-    const items=[];
-    for(const row of await metadata(signal)){
-      const status=historyAccess.statusFor(row.id,row,bindingOf(row.id));
-      if(!row.exists||!status.scopes.length)continue;
-      items.push({id:row.id,title:row.title,workspaceId:row.workspaceId,workspaceTitle:row.workspaceTitle,archived:row.archived,
-        updatedAt:row.updatedAt??0,scopes:status.scopes,defaulted:status.defaulted});
-    }
-    items.sort((a,b)=>b.updatedAt-a.updatedAt||a.id.localeCompare(b.id));
-    return {items,name:DEFAULT_LIST_NAME};
-  }
   async function sessionControls(id,signal){
     await settleNativeBinding(id);signal?.throwIfAborted();
     const native=await sessionCatalog.metadataOne(id,signal),row=native?privacyMetadata(native):null;
-    if(!row?.exists)return {sessionId:id,exists:false,source:{enabled:false,scope:null,scopes:[],storedScopes:[],allowedScopes:[],defaulted:false},
+    // Old clients cannot toggle or infer an individual source anymore.
+    const source={enabled:false,scope:null,scopes:[],storedScopes:[],allowedScopes:[],defaulted:false,deprecated:true};
+    if(!row?.exists)return {sessionId:id,exists:false,source,globalHistory:historyPolicy.read(),
       receiver:{enabled:false,scope:null,allowedScopes:[],defaulted:false},canToggleSource:false,canToggleReceiver:false,reason:'未找到原生会话。'};
-    const binding=bindingOf(id),role=roleOf(id,row.preset),source=historyAccess.statusFor(id,row,binding);
-    const stored=grantStore.get(grantKey(PERSONAL_SCOPE,id));
-    const storedScopes=stored&&stored.enabled!==false?[PERSONAL_SCOPE]:[];
-    const nativeScopes=[PERSONAL_SCOPE];
-    const privateScope=row.privateScope??(row.preset===XIAOZI_PRESET?binding?.scope:null);
-    const sourceAllowed=row.derived||row.membershipKnown===false||row.privateUnknown||row.formatStatus==='migration-required'||row.preset===XIAOZI_PRESET&&!privateScope?[]:
-      privateScope?nativeScopes.filter(s=>s===privateScope):nativeScopes;
-    const agent=root.agents.get(id),live=liveOwnerSession(agent)&&!!presetOf(agent);
+    const binding=bindingOf(id),role=roleOf(id,row.preset),agent=root.agents.get(id),live=liveOwnerSession(agent)&&!!presetOf(agent);
     const canEnable=live&&!row.archived&&!running(agent)&&row.membershipKnown!==false;
-    const receiverAllowed=binding&&(!row.blank||role.enabled)?nativeScopes.filter(s=>s===binding.scope):nativeScopes;
+    const receiverAllowed=binding&&(!row.blank||role.enabled)?[PERSONAL_SCOPE].filter(s=>s===binding.scope):[PERSONAL_SCOPE];
     const storedRole=settingsOf(id),canToggleReceiver=!receiverMutations.has(id)&&(role.enabled||storedRole?.enabled===true||canEnable)&&!row.derived;
-    const {grants:_entries,entries:_display,...sourceView}=source;
     const active=eligible(agent)&&attachments.has(id);
     return {sessionId:id,exists:true,workspaceId:row.workspaceId,workspaceTitle:row.workspaceTitle,archived:row.archived,preset:row.preset,
-      source:{...sourceView,assistantRequired:role.enabled,scope:source.scope??sourceAllowed[0]??storedScopes[0]??null,storedScopes,allowedScopes:sourceAllowed},
+      source,globalHistory:historyPolicy.read(),
       receiver:{enabled:role.enabled,storedEnabled:storedRole?.enabled===true,scope:role.scope,defaulted:role.defaulted,allowedScopes:receiverAllowed,active,
         search:active?nativeSearchAccess(agent):null},
-      canToggleSource:!role.enabled&&(sourceAllowed.length>0||storedScopes.length>0),canToggleReceiver,
-      reason:row.archived?'会话已归档，不能执行接收；原有来源授权仍须复核。':row.derived?'派生或子会话不能启用此功能。':!canEnable&&!role.enabled?'请打开空闲的有效会话后启用接收。':undefined};
+      canToggleSource:false,canToggleReceiver,
+      reason:row.archived?'会话已归档，不能执行助手；是否可被检索由全局历史授权和宿主可用性决定。':row.derived?'派生或子会话不能启用此功能。':!canEnable&&!role.enabled?'请打开空闲的有效会话后启用助手。':undefined};
+  }
+
+  // A global authorization change must not detach memory or interrupt writes;
+  // it independently registers/unregisters only history declarations.
+  function refreshHistoryTool(attachment){
+    const state=historyPolicy.read();
+    if(attachment.historyDispose&&attachment.historyEpoch===state.revision&&state.enabled)return;
+    if(attachment.historyDispose){try{void attachment.historyDispose()}catch(error){logError(root,'unregistering history tool',error)}}
+    attachment.historyDispose=null;attachment.historyEpoch=null;
+    const {agent,scope,scopedTools,currentScope}=attachment;
+    if(!state.enabled||!eligible(agent)||attachments.get(String(agent.id))!==attachment||!root.get?.('sessionQuery')||!root.get?.('workspaceRegistry'))return;
+    const epoch=state.revision;
+    const guard=()=>currentScope()&&historyPolicy.matches(epoch);
+    const tool=historyTool(historyAccess,agent,scope,guard);
+    try{
+      attachment.historyDispose=scopedTools.register({...tool,execute(args,exec){
+        if(exec?.agent!==agent||!guard()||!ownerTurn(agent))throw Error('History unavailable outside the authorized owner turn.');
+        return Promise.resolve(tool.execute(args,exec)).then(value=>{
+          if(exec.agent!==agent||!guard()||!ownerTurn(agent))throw Error('History access changed during this request.');
+          return value;
+        });
+      }});
+      attachment.historyEpoch=epoch;
+    }catch(error){logError(root,'registering authorized history tool',error);}
   }
 
   function detach(sessionId,agent) {
     const current = attachments.get(sessionId);
     if (!current || (agent&&current.agent!==agent)) return;
     attachments.delete(sessionId);
+    if(current.historyDispose)try{void current.historyDispose()}catch(error){logError(root,'unregistering history tool',error)}
     for (const dispose of current.disposers.reverse()) {
       try {
         void dispose();
@@ -344,7 +309,7 @@ export async function apply(root, rawConfig = {}) {
     // or the continuing owner gate just because those proxy identities differ.
     // Genuine agent/preset/scope/receiver-epoch changes still detach through
     // the lifecycle hooks and mutation fence.
-    if(current?.agent===agent&&current.scope===binding.scope&&current.epoch===role.epoch&&current.preset===preset)return;
+    if(current?.agent===agent&&current.scope===binding.scope&&current.epoch===role.epoch&&current.preset===preset){refreshHistoryTool(current);return;}
     const scopedTools=agent.ctx?.tools??agent.ctx?.get?.('tools');
     const scopedPrompt=agent.ctx?.systemPrompt??agent.ctx?.get?.('systemPrompt');
     detach(sessionId);
@@ -358,7 +323,7 @@ export async function apply(root, rawConfig = {}) {
     let cachedSearchAvailable;
     let cachedText;
     const tools = buildScopedMemoryTools({ctx: root, engine, scope, agent});
-    const attachment={agent,scope,epoch:role.epoch,fromSeq:role.fromSeq,preset,disposers:[],gate:null,currentScope:null};
+    const attachment={agent,scope,epoch:role.epoch,fromSeq:role.fromSeq,preset,scopedTools,disposers:[],gate:null,currentScope:null,historyDispose:null,historyEpoch:null};
     const currentScope=()=>{
       const currentRole=roleOf(sessionId,presetOf(agent));
       const open=turnBoundary(root,agent.session)?.openTurnStartSeq;
@@ -367,7 +332,6 @@ export async function apply(root, rawConfig = {}) {
     };
     const gate={turn:null,allowed:false};
     const hostRefresh=typeof scopedPrompt.context==='function';
-    if(root.get?.('sessionQuery')&&root.get?.('workspaceRegistry'))tools.push(historyTool(historyAccess,agent,scope,currentScope));
     const disposers=tools.map(tool=>scopedTools.register({...tool,execute(args,exec){
       if(exec?.agent!==agent||!currentScope()||!ownerTurn(agent))throw Error('Memory unavailable outside the bound owner turn.');
       return Promise.resolve(tool.execute(args,exec)).then(value=>{
@@ -400,7 +364,7 @@ export async function apply(root, rawConfig = {}) {
       interpolate: false,
     }));
     Object.assign(attachment,{disposers,gate,currentScope});
-    attachments.set(sessionId,attachment);
+    attachments.set(sessionId,attachment);refreshHistoryTool(attachment);
   }
 
   async function consider(agent) {
@@ -424,11 +388,6 @@ export async function apply(root, rawConfig = {}) {
       binding=bindingOf(sessionId);
     }
     if(binding&&eligible(agent))attach(agent,binding);else detach(sessionId,agent);
-    // A newly constructed native Session may not yet have its workspace slot.
-    // Keep its default as a virtual hint until a nonblank live observation or
-    // an explicit history search can pin the original source workspace/cwd.
-    if(binding&&presetOf(agent)===XIAOZI_PRESET&&!isBlank(agent)&&registry()?.archivedSessionIds)
-      await historyAccess.ensureDefault(agent,binding.scope).catch(error=>logError(root,'establishing source permission',error));
   }
 
   function oneLine(text, max = 180) {
@@ -741,17 +700,19 @@ export async function apply(root, rawConfig = {}) {
     root.inject(['connection'], (connectionCtx) => {
       connectionCtx.effect(() => connectionCtx.connection.rpc.handle(
         MEMORY_RPC_CHANNEL,
-        createMemoryAdmin({engine,historyAccess,organizer,bindScope:bindFromSettings,sessionCatalog,sessionControls,setSource,setReceiver,listListeners,effectiveGrants,chatTools,migration:()=>migrationView(domain),dismissMigration:()=>dismissMigration(domain),assistantRequired:id=>{const a=root.agents.get(id);return a?roleOf(id,presetOf(a)).enabled:settingsOf(id)?.enabled===true;}}),
+        createMemoryAdmin({engine,historyAccess,organizer,bindScope:bindFromSettings,sessionCatalog,sessionControls,setReceiver,historyPolicy,chatTools,migration:()=>migrationView(domain),dismissMigration:()=>dismissMigration(domain),assistantRequired:id=>{const a=root.agents.get(id);return a?roleOf(id,presetOf(a)).enabled:settingsOf(id)?.enabled===true;}}),
       ));
     });
   }
 
   root.effect(() => async () => {
     disposed = true;
+    await historyPolicy.close();
     for (const sessionId of [...attachments.keys()]) detach(sessionId);
     await Promise.allSettled([...controlQueues.values()].concat([...pendingBindingJobs,...eventChains.values()]));
     await chatTools.close?.();
     await organizer.close();
+    await policyDomain?.close();
     await domain.close();
   });
 

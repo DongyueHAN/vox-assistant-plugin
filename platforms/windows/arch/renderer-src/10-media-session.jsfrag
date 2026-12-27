@@ -875,6 +875,10 @@ function mount(box,{openSocket,pendingChannel,canSpeakWork,localTest=false,dshMo
   const onFreeze=()=>{if(current)stop('系统暂停，麦克风已关闭。');};
   document.addEventListener('freeze',onFreeze);g.addEventListener('pagehide',onFreeze);
   return {
+    startNative(event,wake,duplex){
+      if(!native||disposed||current||!event?.isTrusted||!['classic','natural'].includes(duplex))return;
+      mode.value=duplex;mode.onchange?.();return start(event,wake===true,wake===true);
+    },
     stop(){if(current)stop();else chooser?.end()},
     collapse(){if(native)return;if(current?.wake)sleep(current);else if(current)stop();else chooser?.end()},
     interrupt(){at('interrupt').onclick()},

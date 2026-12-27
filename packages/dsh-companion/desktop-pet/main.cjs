@@ -5,12 +5,14 @@ const {app,BrowserWindow,Menu,screen,ipcMain,session}=require('electron');
 const path=require('node:path'),{pathToFileURL}=require('node:url');
 const {readLines,placement,parseAction,snapshot}=require('./protocol.cjs');
 const {openChild}=require('./private-link.cjs');
+const motion=require('./drag.cjs');
+const {performance:dragClock}=require('node:perf_hooks');
 let launchNonce=process.env.VOX_PET_LAUNCH_NONCE;delete process.env.VOX_PET_LAUNCH_NONCE;
 const html=path.join(__dirname,'index.html'), page=pathToFileURL(html).href;
 let win,drag,anchor=null,scale=1,ready=false,shutting=false,lastPing=Date.now(),current=snapshot(),
-  artwork=null,hitbox=true,gestureTimer,watchdog;
+  artwork=null,hitbox=true,gestureTimer,watchdog,lastGesture=0,layoutPending=false;
 function write(msg){if(!shutting&&process.stdout.writable)process.stdout.write(JSON.stringify(msg)+'\n')}
-function quit(){if(shutting)return;shutting=true;clearTimeout(gestureTimer);clearInterval(watchdog);app.quit()}
+function quit(){if(shutting)return;shutting=true;clearInterval(gestureTimer);clearInterval(watchdog);app.quit()}
 function hidden(){if(ready)write({t:'hidden'});ready=false;quit()}
 function alive(){return win&&!win.isDestroyed()}
 function visible(){return alive()&&win.isVisible()&&!win.isMinimized()}
@@ -28,7 +30,7 @@ function layout(){
 function menu(){
   if(!visible()||!ready)return;
   Menu.buildFromTemplate([
-    {label:'打开语音设置',click:()=>action('open-settings')},
+    {label:'DSH 设置：小紫语音配置',click:()=>action('open-settings')},
     {label:'回到绑定会话',click:()=>action('open-session')},
     {type:'separator'},
     {label:'在 DSH 中开启语音…',enabled:!current.micActive&&!current.active,click:()=>action('start-voice')},
@@ -42,9 +44,24 @@ function menu(){
 }
 function hit(on){if(hitbox!==on){hitbox=on;win.setIgnoreMouseEvents(!on,{forward:true})}}
 function release(){
-  if(!drag||!alive())return;
-  clearTimeout(gestureTimer);drag=null;
-  const r=win.getBounds();anchor={x:r.x+Math.round(r.width/2),y:r.y+r.height};layout();
+  if(!drag)return;
+  clearInterval(gestureTimer);gestureTimer=null;
+  const ending=drag;drag=null;
+  if(!alive())return;
+  const target=ending.target;
+  const work=screen.getDisplayNearestPoint(ending.lastCursor??{x:target.x,y:target.y}).workArea;
+  const result=motion.finish(ending,work,scale);
+  if(result){anchor=result.anchor;if(result.changed)win.setBounds(result.rect)}
+  else if(layoutPending)layout();
+  layoutPending=false;
+}
+function tickDrag(){
+  if(!drag||!visible())return release();
+  const cursor=screen.getCursorScreenPoint();
+  const work=screen.getDisplayNearestPoint(cursor).workArea;
+  const result=motion.step(drag,cursor,dragClock.now(),work,scale);
+  if(result.expired)return release();
+  if(result.rect){drag.lastCursor=cursor;win.setBounds(result.rect)}
 }
 ipcMain.on('vox-pet-ui',(e,k,v)=>{
   if(!valid(e)||shutting)return;
@@ -56,16 +73,23 @@ ipcMain.on('vox-pet-ui',(e,k,v)=>{
   }
   if(!ready||!visible())return;
   if(k==='pulse'){if(Date.now()-lastPing<4500)write({t:'pulse'});return}
+  if(k==='art-status'&&['ready','unavailable','decode-error'].includes(v)){write({t:'art-status',a:v});return}
   if(k==='stop'){action('stop-voice');return}
   if(k==='settings'){action('open-settings');return}
-  if(k==='menu'){menu();return}
+  if(k==='menu'){if(!drag)menu();return}
   if(k==='hit'&&typeof v==='boolean'&&!drag){hit(v);return}
-  if(k==='down'){drag={p:screen.getCursorScreenPoint(),r:win.getBounds()};hit(true);
-    clearTimeout(gestureTimer);gestureTimer=setTimeout(release,15000);return}
-  if(k==='move'&&drag){const p=screen.getCursorScreenPoint(),r=drag.r;
-    win.setPosition(r.x+p.x-drag.p.x,r.y+p.y-drag.p.y);return}
-  if(k==='up'){release();return}
-  if(k==='scale'&&(v===-1||v===1)){scale=Math.round(Math.max(.7,Math.min(1.6,scale+.05*v))*100)/100;layout()}
+  if(k==='down'&&!drag&&motion.tokenOK(v)&&v>lastGesture){
+    drag=motion.begin(v,screen.getCursorScreenPoint(),win.getBounds(),dragClock.now());
+    if(!drag)return;
+    lastGesture=v;hit(true);
+    // Poll the absolute OS cursor while the verified renderer holds capture;
+    // renderer-generated move events cannot drive any native repositioning.
+    gestureTimer=setInterval(tickDrag,motion.TICK_MS);
+    return;
+  }
+  if(k==='drag-alive'&&drag&&drag.token===v){const now=dragClock.now();if(now-drag.seen>motion.LEASE_MS)release();else drag.seen=now;return}
+  if((k==='up'||k==='cancel')&&drag&&drag.token===v){release();return}
+  if(k==='scale'&&!drag&&(v===-1||v===1)){scale=Math.round(Math.max(.7,Math.min(1.6,scale+.05*v))*100)/100;layout()}
 });
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('disable-background-networking');
@@ -89,11 +113,13 @@ app.whenReady().then(async()=>{
   win.webContents.on('will-attach-webview',e=>e.preventDefault());
   win.webContents.on('render-process-gone',hidden);win.webContents.on('unresponsive',hidden);
   win.on('hide',hidden);win.on('minimize',hidden);win.on('closed',()=>{win=null;hidden()});
-  screen.on('display-removed',layout);screen.on('display-metrics-changed',layout);
+  screen.on('display-removed',()=>{if(drag){layoutPending=true;release()}else layout()});
+  screen.on('display-metrics-changed',()=>{if(drag)layoutPending=true;else layout()});
   process.stdout.on('error',quit);
   readLines(input,80*1024,msg=>{
     if(!msg||typeof msg!=='object')return quit();
     if(msg.t==='ping'){lastPing=Date.now();if(ready&&visible())send('vox-pet-ping');return}
+    if(msg.t==='art-none'&&!artwork){artwork='none';send('vox-pet-art',null);return}
     if(msg.t==='art'&&!artwork&&typeof msg.portrait==='string'&&msg.portrait.length<=64*1024&&
        /^data:image\/webp;base64,[a-z0-9+/]+=*$/iu.test(msg.portrait)){artwork=msg.portrait;send('vox-pet-art',artwork);return}
     if(msg.t==='view'){current=snapshot({...msg.v,petCaptionEnabled:typeof msg.v?.caption==='string'});send('vox-pet-view',current);return}

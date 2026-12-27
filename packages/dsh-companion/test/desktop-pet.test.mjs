@@ -150,3 +150,14 @@ test('private pipe is single-use, authenticated on two independent values; unsup
   assert.throws(()=>link.connectParent('unknown',a,b,()=>{}),/pet-invalid-link/);
   await assert.rejects(()=>link.openChild('',()=>{}),/pet-no-parent/);
 });
+
+test('standalone presentation skin is bounded and missing art cannot report a successful decoded portrait',async()=>{
+ for(const [skin,expected]of [['classic','classic'],['blob','blob'],['file:///private.png',undefined],['fish',undefined]])
+  assert.equal(protocol.snapshot({state:'idle',petSkin:skin}).petSkin,expected);
+ const reports=[],f=fixture({onArt:s=>reports.push(s)}),starting=f.pet.start();await tick();
+ const p=f.launched[0];p.send({t:'ready'});await starting;
+ assert.equal(f.writes.at(-1).t,'art-none');
+ p.send({t:'art-status',a:'ready'});p.send({t:'art-status',a:'ready'});
+ assert.deepEqual(reports,['unavailable']);assert.equal(f.pet.isVisible(),true);assert.deepEqual(f.commands,[]);
+ p.emit('close',0);f.pet.dispose();
+});

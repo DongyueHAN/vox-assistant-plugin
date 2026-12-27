@@ -15,3 +15,12 @@ test('inactive capture and playback zero their real volume independently',()=>{
  const clean=desktopSnapshot({...base,micActive:false,assistantSpeaking:false});
  assert.equal(clean.inputLevel,0);assert.equal(clean.outputLevel,0);
 });
+
+
+test('pet skin is a presentation-only enum, never a file, URL, object or authorization change',()=>{
+ const a=desktopSnapshot({...base,petSkin:'classic'}),b=desktopSnapshot({...base,petSkin:'blob'});
+ assert.equal(a.petSkin,'classic');assert.equal(b.petSkin,'blob');
+ const {petSkin:_,...classic}=a,{petSkin:__,...blob}=b;assert.deepEqual(classic,blob);
+ for(const skin of ['C:\\private\\x.webp','data:image/webp;base64,AA','fish',{path:'x'},null])
+  assert.equal(Object.hasOwn(desktopSnapshot({...base,petSkin:skin}),'petSkin'),false);
+});

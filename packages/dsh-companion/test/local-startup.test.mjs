@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {readStartup,readOriginalMedia} from '../src/local-startup.js';
+import {readStartup,readOriginalMedia,readOriginalPortrait} from '../src/local-startup.js';
 import {settings as win} from '../voice/settings.mjs';
 import {settings as mac} from '../macos/voice/settings.mjs';
 import {createVoiceOptions} from '../src/voice-host.js';
@@ -79,4 +79,14 @@ test('mounted renderer adopts authorized portrait and cues in place, and ignores
   assert.equal(url.href,'http://localhost:9000/dsh-purple-live/v1/dsh/local-media');assert.equal(opts.credentials,'same-origin');
   assert.equal(state.dailyPortraitOptions.portraitSrc,image);assert.deepEqual(state.bundledWakeClips,raw.cues);assert.equal(refresh,1);
   controller.abort();await fn(instance,controller.signal);assert.equal(refresh,1);
+});
+
+
+test('standalone pet portrait independently rejects arbitrary or hash-mismatched local art',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'vox-pet-portrait-test-'));
+ try{
+  assert.equal(readOriginalPortrait(undefined),null);
+  writeFileSync(join(dir,'portrait.webp'),Buffer.alloc(36010));
+  assert.throws(()=>readOriginalPortrait(dir),/portrait hash/u);
+ }finally{rmSync(dir,{recursive:true,force:true})}
 });

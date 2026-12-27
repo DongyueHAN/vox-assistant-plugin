@@ -42,7 +42,7 @@ test('Electron main contract: paint then visibility, bounded verified IPC, displ
   const io={env:{},stdin:new PassThrough(),stdout:new PassThrough()};
   io.stdout.on('data',b=>out.push(JSON.parse(b.toString().trim())));
   const source=readFileSync(join(dir,'main.cjs'),'utf8');
-  runInNewContext(source,{__dirname:dir,require:k=>k==='electron'?electron:k==='./private-link.cjs'?{openChild:async()=>io.stdin}:k==='./protocol.cjs'?require(join(dir,k)):require(k),
+  runInNewContext(source,{__dirname:dir,require:k=>k==='electron'?electron:k==='./private-link.cjs'?{openChild:async()=>io.stdin}:['./protocol.cjs','./drag.cjs'].includes(k)?require(join(dir,k)):require(k),
     process:io,Date,JSON,URL,setTimeout,clearTimeout,setInterval,clearInterval,console});
   await new Promise(r=>setImmediate(r));
   const cmd=(k,v,frame=win.webContents.mainFrame)=>ipcMain.emit('vox-pet-ui',{sender:win.webContents,senderFrame:frame},k,v);
@@ -50,8 +50,8 @@ test('Electron main contract: paint then visibility, bounded verified IPC, displ
   assert.equal(opts.webPreferences.nodeIntegration,false);assert.equal(opts.webPreferences.sandbox,true);
   assert.deepEqual(out,[]);cmd('painted',null,{url:'https://wrong-host'});assert.deepEqual(out,[]);
   cmd('painted');assert.equal(win.isVisible(),true);assert.deepEqual(out,[{t:'ready'}]);
-  const from={...win.bounds};displayPoint={x:from.x+60,y:from.y+60};cmd('down');
-  displayPoint={x:-600,y:100};cmd('move');cmd('up');assert.ok(win.bounds.x<0&&win.bounds.x>=left.x);
+  const from={...win.bounds};displayPoint={x:from.x+60,y:from.y+60};cmd('down',1);
+  await new Promise(r=>setTimeout(r,180));displayPoint={x:-600,y:100};cmd('drag-alive',1);await new Promise(r=>setTimeout(r,60));cmd('up',1);assert.ok(win.bounds.x<0&&win.bounds.x>=left.x);
   const before=win.scale;cmd('scale',1);assert.ok(win.scale>before);
   cmd('hit',false);assert.equal(win.ignored,true);cmd('hit',true);assert.equal(win.ignored,false);
   io.stdin.write(JSON.stringify({t:'view',v:{state:'speaking',active:true,outputLevel:.5,caption:'当前可见'}})+'\n');

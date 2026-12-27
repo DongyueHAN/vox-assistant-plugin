@@ -405,38 +405,106 @@ test('ordinary source-only grant never creates receiver binding/tools; native Xi
  assert.equal(h.tables.records.size,0);assert.ok(h.tables.bindings.get(x.agent.id));await h.dispose();
 });
 
-test('assistant-source coupling has exactly 3 legal states, serializes concurrent revoke, preserves native mode',async()=>{
- const h=harness();const {agent,registrations}=h.addAgent('state-contract','standard');await h.start();
+test('legacy grants never authorize global history; per-session assistant remains independent',async()=>{
+ const h=harness();const a=h.addAgent('state-contract','standard');
+ const key=grantKey('personal',a.agent.id),oldGrant={scope:'personal',sourceId:a.agent.id,workspace:null,cwd:null,grantedAt:1,mode:'manual',enabled:false};
+ await h.tables.grants.put(key,oldGrant);
+ await h.start();
  try{
-   const act=(type,enabled)=>h.rpc('action',{type,sessionId:agent.id,scope:'personal',enabled});
-   const key=grantKey('personal',agent.id);
-   assert.equal(registrations.tools.length,0);assert.equal(h.tables.grants.get(key),undefined);
-   const [on,no]=await Promise.all([act('set-receiver',true),act('set-source',false)]);
-   assert.equal(on.ok,true,JSON.stringify(on));assert.equal(no.error.code,'ASSISTANT_REQUIRES_SOURCE');
-   assert.equal(h.tables.receivers.get(agent.id).enabled,true);assert.equal(h.tables.grants.get(key).enabled,true);
-   assert.ok(tool(registrations,'vox_memory_search'));assert.equal(h.tables.couplings.size,0);
-   assert.equal((await act('set-receiver',false)).ok,true);assert.equal(registrations.tools.length,0);
-   assert.equal(h.tables.grants.get(key).enabled,true);assert.equal(h.tables.receivers.get(agent.id).enabled,false);
-   assert.equal((await act('set-source',false)).ok,true);assert.equal(h.tables.grants.get(key).enabled,false);
-   assert.equal((await act('set-receiver',true)).ok,true);assert.equal(h.tables.grants.get(key).enabled,true);
-   assert.equal(agent.session.header.agentPreset,'standard');
- }finally{await h.dispose();}
+  const act=(payload,peer)=>h.rpc('action',payload,peer);
+  const prior=await h.rpc('history-policy',null);assert.equal(prior.value.enabled,false);assert.equal(h.tables.policy.size,0);
+  assert.equal((await h.rpc('state',null)).value.grants.length,0);
+  assert.equal((await h.rpc('list-listeners',null)).error.code,'NOT_SUPPORTED');
+  assert.equal((await act({type:'set-source',sessionId:a.agent.id,scope:'personal',enabled:true})).error.code,'NOT_SUPPORTED');
+  assert.ok((await act({type:'set-receiver',sessionId:a.agent.id,scope:'personal',enabled:true})).ok);
+  assert.deepEqual(h.tables.grants.get(key),oldGrant);assert.equal(h.tables.couplings.size,0);
+  assert.ok(tool(a.registrations,'vox_memory_search'));assert.equal(tool(a.registrations,'vox_history_search'),undefined);
+  const epoch=h.tables.receivers.get(a.agent.id).epoch;
+  h.startTurn(a.agent,'记住：关闭全局历史依然学习');await h.endTurn(a.agent);assert.equal(h.tables.records.size,1);
+  assert.equal((await act({type:'set-history-policy',enabled:true,expectedRevision:prior.value.revision})).error.code,'CONFIRMATION_REQUIRED');
+  assert.equal((await act({type:'set-history-policy',enabled:true,confirm:true,expectedRevision:prior.value.revision},{principal:{kind:'guest'}})).error.code,'FORBIDDEN');
+  assert.ok((await act({type:'set-history-policy',enabled:true,confirm:true,expectedRevision:prior.value.revision})).ok);
+  assert.equal((await h.rpc('history-policy',null)).value.enabled,true);assert.equal(h.tables.receivers.get(a.agent.id).epoch,epoch);
+  assert.ok((await act({type:'set-receiver',sessionId:a.agent.id,enabled:false})).ok);
+  assert.equal((await h.rpc('history-policy',null)).value.enabled,true);assert.equal(a.registrations.tools.length,0);
+  assert.deepEqual(h.tables.grants.get(key),oldGrant);assert.equal(a.agent.session.header.agentPreset,'standard');
+ }finally{await h.dispose()}
 });
-test('coupling write failure restores original source and cold startup recovers journal by exact committed receiver epoch',async()=>{
- const h=harness();const {agent}=h.addAgent('mid-enable','standard');await h.start();
- const r=h.tables.receivers,put=r.put,key=grantKey('personal',agent.id),act=(type,enabled)=>h.rpc('action',{type,sessionId:agent.id,scope:'personal',enabled});
+
+test('v6 interrupted coupling journal recovers exactly once; new writes never create a coupling',async()=>{
+ const h=harness(),{agent}=h.addAgent('mid-enable','standard'),key=grantKey('personal',agent.id);
+ await h.start();const r=h.tables.receivers,put=r.put,act=(enabled)=>h.rpc('action',{type:'set-receiver',sessionId:agent.id,scope:'personal',enabled});
  r.put=async()=>{throw Error('synthetic write failure')};
- assert.equal((await act('set-receiver',true)).ok,false);
- assert.equal(h.tables.grants.get(key),undefined);assert.equal(h.tables.couplings.size,0);
- r.put=put;await act('set-receiver',true);const good=r.get(agent.id),gr=h.tables.grants.get(key);await h.dispose();
- // First crash: source became ON but corresponding receiver epoch never committed.
- await h.tables.couplings.put(agent.id,{epoch:'not-committed',beforeGrant:{...gr,enabled:false}});
+ assert.equal((await act(true)).ok,false);assert.equal(h.tables.grants.get(key),undefined);assert.equal(h.tables.couplings.size,0);
+ r.put=put;await act(true);const good=r.get(agent.id);assert.equal(h.tables.grants.get(key),undefined);await h.dispose();
+ const old={scope:'personal',sourceId:agent.id,workspace:null,cwd:null,grantedAt:1,mode:'manual',enabled:true};
+ await h.tables.grants.put(key,old);
+ await h.tables.couplings.put(agent.id,{epoch:'not-committed',beforeGrant:{...old,enabled:false}});
  const h2=harness({},h.tables),a2=h2.addAgent(agent.id,'standard');await h2.start();
- assert.equal(h.tables.grants.get(key).enabled,false);assert.equal(a2.registrations.tools.length,0);await h2.dispose();
- // Second crash: receiver committed, only removal of the journal was interrupted.
- await h.tables.grants.put(key,gr);
- await h.tables.couplings.put(agent.id,{epoch:good.epoch,beforeGrant:null});
+ assert.equal(h.tables.grants.get(key).enabled,false);assert.ok(tool(a2.registrations,'vox_memory_search'));assert.equal(h.tables.couplings.size,0);await h2.dispose();
+ await h.tables.grants.put(key,old);await h.tables.couplings.put(agent.id,{epoch:good.epoch,beforeGrant:null});
  const h3=harness({},h.tables),a3=h3.addAgent(agent.id,'standard');await h3.start();
- assert.equal(h.tables.grants.get(key).enabled,true);assert.ok(tool(a3.registrations,'vox_memory_search'));
- assert.equal(h.tables.couplings.size,0);await h3.dispose();
+ assert.deepEqual(h.tables.grants.get(key),old);assert.ok(tool(a3.registrations,'vox_memory_search'));assert.equal(h.tables.couplings.size,0);
+ assert.equal((await h3.rpc('history-policy',null)).value.enabled,false);await h3.dispose();
+});
+
+test('global history actual adapter: cross-workspace ordinary/native/archived, catalog and content fences, immediate revoked in-flight and restart',async()=>{
+ const tables=memoryTables(),logs=new Map(),reads=[],legacyId='legacy-disabled',receiverId='global-receiver';
+ const add=(id,preset='standard',opts={})=>{
+  const header={id,cwd:opts.cwd??'/fixture',agentPreset:preset,...opts.header};
+  const events=[{type:'user/message',seq:1,time:1,data:{source:{kind:'user',principal:{kind:'owner'}},content:[{type:'text',text:'合成全局标记 '+id}]}},
+   {type:'user/message',seq:2,time:2,hidden:true,data:{source:{kind:'user',principal:{kind:'owner'}},content:[{type:'text',text:'隐藏密文 '+id}]}}];
+  logs.set(id,{header,events,opts,listed:opts.listed!==false});
+ };
+ add('ordinary-fresh');add('cross-workspace');add('archive');add('xiaozi-old','vox-companion');add(legacyId);
+ add('not-visible','standard',{listed:false});add('deleted','standard',{listed:false});add('derived','standard',{header:{origin:'subagent'},derived:true});
+ add('private-unknown','vox-companion');add('private-hidden','standard',{header:{private:true}});
+ add('guest-event');logs.get('guest-event').events[0].data.source.principal.kind='guest';
+ const eng=createMemoryEngine({tables});await eng.bindSession('xiaozi-old','personal',{source:'preset'});
+ const gr={scope:'personal',sourceId:legacyId,workspace:'w2',cwd:'/fixture',grantedAt:1,mode:'manual',enabled:false};await tables.grants.put(grantKey('personal',legacyId),gr);
+ const ws={archivedSessionIds:['archive'],list:()=>[
+  {id:'w1',title:'工作区一',sessionIds:[receiverId,'ordinary-fresh','derived','private-hidden','guest-event']},
+  {id:'w2',title:'工作区二',sessionIds:['cross-workspace','archive','xiaozi-old',legacyId,'not-visible','private-unknown','deleted']}
+ ]};
+ let deferSource=null,release=null,entered=null;
+ function setup(){
+  const h=harness({},tables),baseGet=h.root.get;
+  const source=(id)=>{if(id==='deleted'||!logs.has(id))throw Error('not accessible');return logs.get(id)};
+  const query={
+   async observeSession(id){reads.push(['obs',id]);const r=source(id);return{header:r.header,events:r.events,inheritedEventCount:r.opts.derived?1:0,cursor:2,[Symbol.dispose](){}}},
+   async readSurface(id){reads.push(['surface',id]);const r=source(id);if(id===deferSource){entered?.();await new Promise(ok=>release=ok)}return {session:r.header,events:r.events,inheritedEventCount:r.opts.derived?1:0,capturedThroughSeq:2}},
+  };
+  const controller={list:async()=>({items:[...logs].filter(([,r])=>r.listed).map(([id,r])=>({sessionId:id,cwd:r.header.cwd,parentSessionId:r.opts.derived?'parent':null,projections:{values:{agentPreset:r.header.agentPreset}},updatedAt:100,formatStatus:'current'}))})};
+  h.root.get=n=>n==='workspaceRegistry'?ws:n==='sessionQuery'?query:n==='sessionController'?controller:baseGet(n);
+  return h;
+ }
+ const h=setup(),a=h.addAgent(receiverId,'standard');await h.start();
+ const action=payload=>h.rpc('action',payload);
+ const global=async enabled=>{const state=(await h.rpc('history-policy',null)).value;return action({type:'set-history-policy',enabled,expectedRevision:state.revision,...(enabled?{confirm:true}:{})})};
+ const execute=(tool,query,sessionId)=>tool.execute({query,...(sessionId?{sessionId}:{})},{agent:a.agent,signal:new AbortController().signal});
+ try{
+  assert.equal((await global(false)).ok,true);
+  assert.equal((await action({type:'set-receiver',sessionId:receiverId,enabled:true})).ok,true);
+  assert.equal(tool(a.registrations,'vox_history_search'),undefined);assert.ok(tool(a.registrations,'vox_memory_search'));
+  const on=await global(true);assert.ok(on.ok,JSON.stringify(on));const first=tool(a.registrations,'vox_history_search');assert.ok(first);
+  h.startTurn(a.agent,'请检索合成全局标记');
+  const all=await execute(first,'合成全局标记');assert.deepEqual(new Set(all.results.map(x=>x.sessionId)),new Set(['ordinary-fresh','cross-workspace','archive','xiaozi-old',legacyId]));
+  for(const id of ['not-visible','deleted','derived','private-unknown','private-hidden','guest-event']){const no=await execute(first,'合成全局标记',id);assert.equal(no.results.length,0,id)}
+  assert.equal((await execute(first,'隐藏密文')).results.length,0);
+  assert.equal(reads.some(([op,id])=>op==='surface'&&['not-visible','deleted','derived','private-unknown','private-hidden'].includes(id)),false);
+  // Catalog ban changes after a cached read: no stale excerpt may escape.
+  logs.get('ordinary-fresh').listed=false;assert.equal((await execute(first,'合成全局标记','ordinary-fresh')).results.length,0);
+  logs.get('ordinary-fresh').listed=true;
+  // Start a truly uncached body read, then request OFF before it returns.
+  const pending=new Promise(ok=>entered=ok);deferSource='cross-workspace';const inflight=execute(first,'cross-workspace','cross-workspace');await pending;
+  const off=global(false);await off;assert.equal(tool(a.registrations,'vox_history_search'),undefined);release();await assert.rejects(inflight,/History|HISTORY|权限已变化/);
+  await assert.rejects(async()=>execute(first,'合成全局标记','archive'));
+  const again=await global(true);assert.ok(again.ok);const fresh=tool(a.registrations,'vox_history_search');assert.ok(fresh);assert.notEqual(first,fresh);await assert.rejects(async()=>execute(first,'合成全局标记','archive'));
+  deferSource=null;assert.equal((await execute(fresh,'合成全局标记','archive')).results[0].sessionId,'archive');
+  await h.endTurn(a.agent);assert.equal(tables.records.size,0,'history lookup does not auto-learn old logs');assert.deepEqual(tables.grants.get(grantKey('personal',legacyId)),gr);
+ }finally{await h.dispose()}
+ const restart=setup(),r=restart.addAgent(receiverId,'standard');await restart.start();
+ try{assert.equal((await restart.rpc('history-policy',null)).value.enabled,true);assert.ok(tool(r.registrations,'vox_history_search'));
+  assert.deepEqual(tables.grants.get(grantKey('personal',legacyId)),gr);assert.equal(tables.records.size,0);
+ }finally{await restart.dispose()}
 });
