@@ -1,4 +1,4 @@
-# Vox 插件运行要求（feature/plugin · RC.5）
+# Vox 插件运行要求（feature/plugin · Windows DSH）
 
 这一份是 DSH 原生插件的运行依赖清单。旧 `platforms/` 离线构建文档对应的是语音工作器来源，不能直接当作本插件宿主版本的安装指南。
 
@@ -6,10 +6,10 @@
 
 | 必须项 | 固定版本 / 来源 | 用途 |
 | --- | --- | --- |
-| Windows x64 DeepSeek Harness | **0.3.0-rc.5**（DSH CLI `--version`，不是 Electron 的版本号） | 原生 Agent、会话、工具、权限、Web 和存储 |
+| Windows x64 DeepSeek Harness | **0.3.0-rc.5 或 0.4.0-rc.1**（DSH CLI `--version`，不是 Electron 的版本号） | 原生 Agent、会话、工具、权限、Web 和存储 |
 | Node.js | 建议 24.14.0；本次实际验证 24.16.0；包最低声明 >=22 | 仓库构建、预检及一键脚本；不另启第二套 Node Agent |
 | 仓库 pnpm | `package.json` 的 **10.33.4** 与 `pnpm-lock.yaml` | 安装本地 JS 依赖；不混用宿主 pnpm 更新仓库锁 |
-| 宿主内置 pnpm | RC.5 Windows 实际为 **11.28.5** | 由宿主官方插件管理器调用；不需单独全局安装 |
+| 宿主内置 pnpm | 两种已验证 Windows 宿主均为 **11.28.5** | 由宿主官方插件管理器调用；不需单独全局安装 |
 | zod | `packages/dsh-memory/package.json` / 锁文件 **4.6.6** | memory storageDomain schema；不可忽略依赖错误 |
 | 主模型 | 用户在**此次启动的 DSH profile**自行选择一个可用 provider/model | 正常原生文本/语音回复、用户手动触发的整理；插件没有另一份 API Key |
 
@@ -25,6 +25,17 @@ pnpm install --offline --frozen-lockfile
 # 如果因缺少缓存失败，确认愿意从锁定的依赖来源下载后，手动执行：
 # pnpm install --frozen-lockfile
 ```
+
+兼容验证只覆盖上述两个 Windows CLI 版本。0.4 的官方会话全文检索尚未接入默认 Vox Memory 检索路径，未改变原生 Agent Loop、记忆数据结构或授权边界。需要在单独测试环境复验 0.4 的现有原生工具用例时，可显式选择目标版本（默认仍为 0.3.0-rc.5）：
+
+```powershell
+$env:VOX_DSH_PROOF_VERSION = "0.4.0-rc.1"
+node tests/integration/rc5-native-tool-proof.mjs "C:\path\to\isolated-dsh-0.4"
+node tests/integration/rc5-chat-tools-proof.mjs "C:\path\to\isolated-dsh-0.4"
+Remove-Item Env:VOX_DSH_PROOF_VERSION
+```
+
+这些回归使用临时会话及本地模拟模型，不证明真实麦克风、扬声器听感或云端性能。
 
 安装源采用两个**独立**本地包 `packages/dsh-memory` 和 `packages/dsh-companion`，不是整个开发仓库根。维护者已有的资产/工作器不加入 npm 包，也不由插件自动下载。
 

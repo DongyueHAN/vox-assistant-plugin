@@ -17,7 +17,7 @@ for(const k of Object.keys(env))if(/TOKEN|API_KEY|AUTHORIZATION|SECRET|PASSWORD/
 const args=['--expose-internals',cli,'--profile','voxproof'];let child,failed=false;
 try{
  const version=spawnSync(exe,['--expose-internals',cli,'--version'],{cwd:home,env,windowsHide:true,encoding:'utf8',timeout:20000});
- assert.equal(version.stdout?.trim(),'0.3.0-rc.5');assert.equal(version.status,0);
+ assert.equal(version.stdout?.trim(),process.env.VOX_DSH_PROOF_VERSION ?? '0.3.0-rc.5');assert.equal(version.status,0);
  const init=spawnSync(exe,[...args,'--from-default-profile','web','--dump-config'],{cwd:home,env,windowsHide:true,encoding:'utf8',timeout:60000,maxBuffer:8e6});
  assert.equal(init.status,0,'isolated profile init failed');
  const patch=join(home,'profiles','voxproof','cordis.patch.yml'),fixture=new URL('./rc5-chat-tools-fixture.mjs',import.meta.url).href;

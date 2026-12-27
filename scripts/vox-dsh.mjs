@@ -10,6 +10,7 @@ import {readStartup,readOriginalMedia} from '../packages/dsh-companion/src/local
 export const ROOT=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export const PROFILE='vox-local', DSH_VERSION='0.3.0-rc.5';
 const PNPM_VERSION='11.28.5';
+const VERIFIED_HOSTS=new Set([DSH_VERSION,'0.4.0-rc.1']);
 const bundles=['@vox/dsh-companion','@vox/dsh-memory'];
 const dirs=bundles.map(name=>join(ROOT,'packages',name.split('/')[1]));
 const marker='.vox-isolated-home.json';
@@ -128,7 +129,7 @@ export async function main(argv=process.argv.slice(2)){
  if(bundled!==PNPM_VERSION)fail('Unverified bundled pnpm '+bundled+' (expected '+PNPM_VERSION+').');
  const dsh=(args,capture=false)=>runSync(exe,['--expose-internals',cli,...args],env,capture);
  const v=dsh(['--version'],true).trim();
- if(v!==DSH_VERSION)fail('Unverified host '+v+' (expected '+DSH_VERSION+'). No version exemptions will be set.');
+ if(!VERIFIED_HOSTS.has(v))fail('Unverified host '+v+' (expected '+[...VERIFIED_HOSTS].join(' or ')+'). No version exemptions will be set.');
  if(o.action==='check'||o.action==='install'||o.action==='start'){
   const memory=json(join(dirs[1],'package.json'));
   const localZod=join(dirs[1],'node_modules','zod','package.json');
