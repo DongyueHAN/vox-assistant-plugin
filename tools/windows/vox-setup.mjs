@@ -8,6 +8,7 @@ import {directPath,ownedDirectory,atomicJson,lockFile,sha256} from './setup-core
 import {readStartup,readOriginalMedia} from '../../packages/dsh-companion/src/local-startup.js';
 import fishLoader from '../../packages/dsh-companion/desktop-pet/fish-assets.cjs';
 import {classicPins,provisionClassic,checkClassic} from './setup-classic.mjs';
+import {WORKER_RELEASE,selectWorkerSource} from './setup-worker-release-pin.mjs';
 import * as natural from './setup-natural.mjs';
 export const REVISION='1535f04c9d1fed71d0a23d41393a53666b307c1a';
 const HOSTS=new Set(['0.3.0-rc.5','0.4.0-rc.1']), PNPM='11.28.5', NAMES=['@vox/dsh-memory','@vox/dsh-companion'];
@@ -49,6 +50,7 @@ export function parse(argv){
  if(o['worker-zip'])o['worker-zip']=directPath(o['worker-zip']);
  if(o['worker-sha256'])ok(/^[a-f0-9]{64}$/i.test(o['worker-sha256']),'Supply independently verified native worker SHA-256');
  ok(Boolean(o['worker-zip'])===Boolean(o['worker-sha256']),'Worker ZIP and SHA-256 must be supplied together');
+ ok(!o['allow-imported-lab-worker']||o['worker-zip'],'Imported lab Worker requires explicit local ZIP and SHA-256');
  return o;
 }
 function featureSet(level){return {classic:level!=='text',natural:['natural','all'].includes(level),desktop:['desktop','all'].includes(level)}}
@@ -196,8 +198,10 @@ function configRead(o){
  const value=json(p);
  readStartup({VOX_STARTUP_CONFIG:p});return value;
 }
+function workerSource(o,features){return selectWorkerSource({classic:features.classic,workerZip:o['worker-zip'],workerSha256:o['worker-sha256'],allowImportedLabWorker:!!o['allow-imported-lab-worker']});}
 async function resources(o,features,check=false){
- const opts={root:o.resources,cache:o.cache,offline:!!o.offline,repair:o.action==='repair',signal:o.signal,acceptZipVoiceLicense:!!o['accept-zipvoice'],workerZip:o['worker-zip'],workerSha256:o['worker-sha256'],allowImportedLabWorker:!!o['allow-imported-lab-worker']};
+ const worker=workerSource(o,features);
+ const opts={root:o.resources,cache:o.cache,offline:!!o.offline,repair:o.action==='repair',signal:o.signal,acceptZipVoiceLicense:!!o['accept-zipvoice'],workerZip:worker?.workerZip,workerSha256:worker?.workerSha256,allowImportedLabWorker:!!o['allow-imported-lab-worker']};
  const result={};
  if(features.classic){
   if(check){Object.assign(result,await checkClassic(opts));await natural.checkPython(opts)}
@@ -256,9 +260,10 @@ function launchFiles(o,st){
  return {launcher,launchHashes};
 }
 function plan(o,features,h){
- const pins=[...(features.classic?[natural.pins.python,...classicPins]:[]),...(features.natural?[...natural.pins.wheels,...natural.pins.models]:[]),...(features.desktop?[natural.pins.electron]:[]),...(features.art?natural.pins.art??[]:[]),...(features.fish&&o['fetch-fish-art']?natural.fishPins??[]:[])];
+ const worker=workerSource(o,features);
+ const pins=[...(worker?.fetchPin?[worker.fetchPin]:[]),...(features.classic?[natural.pins.python,...classicPins]:[]),...(features.natural?[...natural.pins.wheels,...natural.pins.models]:[]),...(features.desktop?[natural.pins.electron]:[]),...(features.art?natural.pins.art??[]:[]),...(features.fish&&o['fetch-fish-art']?natural.fishPins??[]:[])];
  const unique=[...new Map(pins.map(p=>[p.sha256,p])).values()];
- return {action:o.action,target:{dsh:o.dsh,version:h.version,home:o.home,profile:o.profile,resources:o.resources,cache:o.cache,existing:!!o.existing},features,revision:REVISION,plugins:specs(),pinnedNetworkBytes:unique.reduce((n,p)=>n+p.bytes,0),resources:unique.map(({id,url,bytes,sha256,license})=>({id,url,bytes,sha256,license})),worker:features.classic?'Local reviewed ZIP + independently verified SHA required; public release not yet published.':null,zipVoiceLicense:features.classic?'CC BY-NC; explicit noncommercial acceptance required.':null,art:features.art?'Two authorized local-use images; no license inference or cue download.':'Neutral built-in mark/default bell. Explicit lawful local renderAssets optional.',fishLocalBytes:features.fish?(natural.fishPins??[]).reduce((n,p)=>n+p.bytes,0):0,fishResources:features.fish?(natural.fishPins??[]).map(({id,url,bytes,sha256,license})=>({id,url,bytes,sha256,license,acquisition:o['fetch-fish-art']?'authorized-pinned-fetch':'reviewed-local-or-verified-cache'})):[],fishPolicy:features.fish?'Optional 5 atlas sheets plus 2 license files, owner reviewed local use, no redistribution; explicit license and source required for new import/fetch.':'Not provisioned; runtime neutral blob fallback.',changes:'Plan never creates target or downloads resources. Existing data and cache are retained on uninstall.'}
+ return {action:o.action,target:{dsh:o.dsh,version:h.version,home:o.home,profile:o.profile,resources:o.resources,cache:o.cache,existing:!!o.existing},features,revision:REVISION,plugins:specs(),pinnedNetworkBytes:unique.reduce((n,p)=>n+p.bytes,0),resources:unique.map(({id,url,bytes,sha256,license})=>({id,url,bytes,sha256,license})),worker:worker?{source:worker.source,sha256:worker.workerSha256,...(worker.fetchPin?{url:WORKER_RELEASE.url,bytes:WORKER_RELEASE.bytes,tag:WORKER_RELEASE.tag,buildSource:WORKER_RELEASE.buildSource,manifestSha256:WORKER_RELEASE.manifestSha256,authenticode:'NotSigned'}:{localZip:worker.workerZip}),developerLabException:!!o['allow-imported-lab-worker']}:null,zipVoiceLicense:features.classic?'CC BY-NC; explicit noncommercial acceptance required.':null,art:features.art?'Two authorized local-use images; no license inference or cue download.':'Neutral built-in mark/default bell. Explicit lawful local renderAssets optional.',fishLocalBytes:features.fish?(natural.fishPins??[]).reduce((n,p)=>n+p.bytes,0):0,fishResources:features.fish?(natural.fishPins??[]).map(({id,url,bytes,sha256,license})=>({id,url,bytes,sha256,license,acquisition:o['fetch-fish-art']?'authorized-pinned-fetch':'reviewed-local-or-verified-cache'})):[],fishPolicy:features.fish?'Optional 5 atlas sheets plus 2 license files, owner reviewed local use, no redistribution; explicit license and source required for new import/fetch.':'Not provisioned; runtime neutral blob fallback.',changes:'Plan never creates target or downloads resources. Existing data and cache are retained on uninstall.'}
 }
 export async function main(argv=process.argv.slice(2),signal){
  ok(process.platform==='win32'&&process.arch==='x64','Windows x64 only');
@@ -282,7 +287,6 @@ export async function main(argv=process.argv.slice(2),signal){
  if(o.action==='uninstall'&&(!st||st.phase==='uninstalled')){console.log('No setup-owned installation; nothing removed.');return}
  if(features.classic&&o.action!=='uninstall')ok(o['accept-zipvoice'],'Explicit noncommercial ZipVoice license acceptance required; no changes made.');
  if(features.fish&&o.action!=='uninstall'&&(o['fish-assets']||o['fetch-fish-art']))ok(o['accept-fish-license'],'Explicit Fish atlas local-use authorization and license acknowledgement required; no changes made.');
- if(o.action!=='uninstall'&&features.classic&&!fs.existsSync(path.join(o.resources,'classic','classic-receipt.json')))ok(o['worker-zip']&&o['worker-sha256'],'No published native worker release. Supply a reviewed local ZIP and independent SHA-256; no changes made.');
  ownedDirectory(o.resources,'vox-resource-root',true);
  const release=lockFile(path.join(o.resources,'.vox-setup.lock'));
  let releaseHome;

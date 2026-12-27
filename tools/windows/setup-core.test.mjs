@@ -8,6 +8,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {deflateRawSync,crc32} from 'node:zlib';
 import {acquire,verifyBlob,extractZip,ownedDirectory,directPath} from './setup-core.mjs';
 import {parse,ownsVersion} from './vox-setup.mjs';
+import {WORKER_RELEASE,selectWorkerSource,verifyReleasedWorkerFiles} from './setup-worker-release-pin.mjs';
 const hash=d=>createHash('sha256').update(d).digest('hex');
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'vox-setup-unit-'));
@@ -104,6 +105,8 @@ test('explicit profile, overlapping root, no automatic daily profile adoption',t
  assert.throws(()=>parse([...a,'--profile','desktop']),/Reserved desktop/);
  assert.throws(()=>parse([...a,'--existing','--confirm-existing','wrong']),/exact/);
  assert.throws(()=>parse([...a,'--worker-zip',path.join(r,'worker.zip')]),/together/);
+ assert.throws(()=>parse([...a,'--worker-sha256','0'.repeat(64)]),/together/);
+ assert.throws(()=>parse([...a,'--allow-imported-lab-worker']),/explicit local ZIP/);
  const b=[...a];b[b.indexOf('--home')+1]=path.join(r,'resources','home');assert.throws(()=>parse(b),/Overlapping/);
 });
 test('interrupted owned upgrade recognizes only exact old/new owned Vox specs',()=>{
@@ -121,4 +124,36 @@ test('Fish source selection requires mutually exclusive local or explicit fetch 
  assert.equal(parse([...a,'--fetch-fish-art','--accept-fish-license'])['fetch-fish-art'],true);
  assert.throws(()=>parse([...a,'--fish-assets',local,'--fetch-fish-art']),/not both/);
  assert.ok(!fs.existsSync(local)&&!fs.existsSync(path.join(r,'resources')));
+});
+
+test('default worker is one exact reviewed release pin, text does not fetch it',()=>{
+ const r=WORKER_RELEASE;
+ assert.equal(r.url,'https://github.com/DongyueHAN/vox-assistant-plugin/releases/download/worker-win-x64-ede73af/vox-worker-win-x64.zip');
+ assert.equal(r.bytes,2029139);
+ assert.equal(r.sha256,'fff4e931e582a3cf5fbb48667320d27ab7a41046986ed69972fd101354a66ac0');
+ assert.equal(r.buildSource,'ede73af905e54d181756e9596bd84ce024422305');
+ assert.equal(selectWorkerSource({classic:false}),null);
+ assert.deepEqual(selectWorkerSource({classic:true}),{workerZip:undefined,workerSha256:r.sha256,fetchPin:r,source:'fixed-github-release'});
+ assert.ok(Object.isFrozen(r)&&Object.isFrozen(r.files)&&Object.isFrozen(r.files['worker-receipt.json']));
+});
+test('reviewed local worker override stays local, never redirects to the official download; lab requires pair',t=>{
+ const workerZip=path.join(fixture(t),'reviewed.zip'), workerSha256='A'.repeat(64);
+ assert.deepEqual(selectWorkerSource({classic:true,workerZip,workerSha256}),{workerZip,workerSha256:'a'.repeat(64),fetchPin:null,source:'reviewed-local-zip'});
+ assert.deepEqual(selectWorkerSource({classic:true,workerZip,workerSha256,allowImportedLabWorker:true}),{workerZip,workerSha256:'a'.repeat(64),fetchPin:null,source:'reviewed-local-zip'});
+ assert.throws(()=>selectWorkerSource({classic:true,workerSha256}),/together/);
+ assert.throws(()=>selectWorkerSource({classic:true,workerZip}),/together/);
+ assert.throws(()=>selectWorkerSource({classic:true,allowImportedLabWorker:true}),/explicit reviewed local ZIP/);
+});
+test('official installed worker refuses forged same-size receipt and binaries, no execution',async t=>{
+ const root=fixture(t),native=path.join(root,'native');fs.mkdirSync(native);
+ for(const [name,p] of Object.entries(WORKER_RELEASE.files))fs.writeFileSync(path.join(native,name),Buffer.alloc(p.bytes));
+ await assert.rejects(verifyReleasedWorkerFiles(root),/Size\/SHA-256 mismatch: official worker/);
+});
+test('fixed release cache is fail-closed in offline mode if wrong size/hash or absent; no fetch',async t=>{
+ const cache=fixture(t);let called=false;
+ const getResponse=async()=>{called=true;throw Error('forbidden network')};
+ await assert.rejects(acquire(WORKER_RELEASE,{cache,offline:true,getResponse}),/Offline cache missing/);
+ fs.writeFileSync(path.join(cache,WORKER_RELEASE.sha256+'.blob'),Buffer.alloc(WORKER_RELEASE.bytes));
+ await assert.rejects(acquire(WORKER_RELEASE,{cache,offline:true,getResponse}),/Size\/SHA-256 mismatch/);
+ assert.equal(called,false);
 });

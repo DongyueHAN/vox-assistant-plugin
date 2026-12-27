@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {acquire,verifyBlob,sha256,directPath,atomicJson} from './setup-core.mjs';
+import {WORKER_RELEASE,verifyReleasedWorkerFiles} from './setup-worker-release-pin.mjs';
 const base=path.dirname(fileURLToPath(import.meta.url));
 const sup=JSON.parse(fs.readFileSync(path.join(base,'win-source-input-pins.json'),'utf8'));
 const gh='https://github.com/k2-fsa/sherpa-onnx/releases/download/';
@@ -46,8 +47,10 @@ function readJson(file){const x=fs.lstatSync(directPath(file));ensure(x.isFile()
 function run(exe,args){const r=spawnSync(exe,args,{cwd:base,windowsHide:true,encoding:'utf8',maxBuffer:1024*1024,timeout:15*60*1000});if(r.error||r.status!==0)throw Error('Classic resource process failed: '+(r.error?.message??r.stderr??r.status));}
 function sourceHashes(){const src=path.join(base,'../..','packages/dsh-companion/native');return Object.fromEntries(['Cargo.lock','Cargo.toml','bridge.c','build.rs','numbers.json','src/audio.rs','src/ears.rs','src/main.rs','src/numbers.rs','src/review.rs','src/sense.rs'].map(n=>[n,fs.readFileSync(path.join(src,n),'utf8').replace(/\r\n/g,'\n')]))}
 async function verifyWorker(engineRoot,receipt){
+ const official=receipt.workerZipSha256===WORKER_RELEASE.sha256;
+ if(official)await verifyReleasedWorkerFiles(engineRoot);
  const wr=readJson(path.join(engineRoot,'native/worker-receipt.json'));
- ensure(wr.format===1&&wr.platform==='win-x64'&&['compiled','imported-lab-only'].includes(wr.kind),'Invalid worker provenance');
+ ensure(wr.format===1&&wr.platform==='win-x64'&&(official?wr.kind==='compiled':['compiled','imported-lab-only'].includes(wr.kind)),'Invalid worker provenance');
  const {createHash}=await import('node:crypto');
  const sources=sourceHashes();
  ensure(Object.keys(wr.source??{}).length===Object.keys(sources).length&&Object.entries(sources).every(([n,s])=>wr.source[n]===createHash('sha256').update(s).digest('hex')),'Native source changed');
@@ -76,17 +79,20 @@ function smokeEngine(engineRoot){
  ensure(pcmBytes>12000&&events.some(x=>x.t==='done'&&x.turn===1&&x.piece===1&&!x.aborted),'Classic TTS did not synthesize test PCM');
  return {senseReady:true,wakeReady:true,ttsPcmBytes:pcmBytes,microphone:false,speaker:false};
 }
-export async function smokeClassic({root,workerSha256}){
- return await checkClassic({root,workerSha256});
+export async function smokeClassic({root,workerSha256,allowImportedLabWorker=false}){
+ return await checkClassic({root,workerSha256,allowImportedLabWorker});
 }
 
-export async function checkClassic({root,workerSha256,smoke=true}){
+export async function checkClassic({root,workerSha256,smoke=true,allowImportedLabWorker=false}){
  const engineRoot=directPath(path.join(root,'classic'));
  const receipt=readJson(path.join(engineRoot,'classic-receipt.json'));
  ensure(receipt.format===1&&receipt.kind==='vox-classic'&&receipt.acceptedNonCommercial===true&&/^[a-f0-9]{64}$/.test(receipt.workerZipSha256),'Invalid classic setup receipt');
  if(workerSha256)ensure(receipt.workerZipSha256===workerSha256.toLowerCase(),'Different worker archive requested');
  for(const p of classicFiles)await verifyBlob(path.join(engineRoot,p.id),p);
  const worker=await verifyWorker(engineRoot,receipt);
+ // A check of an explicitly reviewed developer lab may hash files, but must
+ // never start those workers until the explicit developer exception is present.
+ if(smoke)ensure(worker.kind!=='imported-lab-only'||allowImportedLabWorker===true,'Imported historical lab worker requires explicit -AllowImportedLabWorker and reviewed local ZIP/SHA');
  return {engineRoot,workerKind:worker.kind,workerZipSha256:receipt.workerZipSha256,verifiedFiles:classicFiles.length+3,...(smoke?{smoke:smokeEngine(engineRoot)}:{})};
 }
 export async function provisionClassic({root,cache,offline=false,acceptZipVoiceLicense=false,workerZip,workerSha256,python,repair=false,signal,allowImportedLabWorker=false}){
@@ -97,9 +103,11 @@ export async function provisionClassic({root,cache,offline=false,acceptZipVoiceL
  try{existing=await checkClassic({root,workerSha256,smoke:false})}catch(e){if(fs.existsSync(target)){const receipt=readJson(path.join(target,'classic-receipt.json'));ensure(receipt.kind==='vox-classic'&&receipt.format===1,'Unowned classic resource directory');if(!repair)throw e;}}
  if(existing){ensure(existing.workerKind!=='imported-lab-only'||allowImportedLabWorker===true,'Imported lab worker requires explicit developer-test acknowledgement');return {...existing,smoke:smokeEngine(existing.engineRoot)}}
  ensure(typeof python==='string'&&fs.existsSync(directPath(python)),'Use explicit setup-owned portable Python');
- ensure(workerZip&&/^[a-f0-9]{64}$/i.test(workerSha256??''),'No native worker release published: supply --worker-zip and independent SHA-256 from reviewed release');
+ if(!workerZip&&workerSha256?.toLowerCase()===WORKER_RELEASE.sha256)workerZip=await acquire(WORKER_RELEASE,{cache,offline,signal});
+ ensure(workerZip&&/^[a-f0-9]{64}$/i.test(workerSha256??''),'Supply a reviewed local worker ZIP and independent SHA-256, or use the fixed release default');
  workerZip=directPath(workerZip);
- ensure(fs.statSync(workerZip).size<40*1024**2&&await sha256(workerZip)===workerSha256.toLowerCase(),'Native worker ZIP digest mismatch');
+ if(workerSha256.toLowerCase()===WORKER_RELEASE.sha256)await verifyBlob(workerZip,WORKER_RELEASE);
+ else ensure(fs.statSync(workerZip).size<40*1024**2&&await sha256(workerZip)===workerSha256.toLowerCase(),'Native worker ZIP digest mismatch');
  const stage=path.join(root,'.classic-stage-'+randomUUID()), downloads=stage+'-downloads';
  fs.mkdirSync(downloads,{recursive:false});
  for(const p of classicPins){const blob=await acquire(p,{cache,offline,signal});fs.copyFileSync(blob,path.join(downloads,p.id),fs.constants.COPYFILE_EXCL);}
