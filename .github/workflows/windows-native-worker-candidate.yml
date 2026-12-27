@@ -1,0 +1,70 @@
+name: Windows native worker candidate (artifact only)
+on:
+  workflow_dispatch:
+    inputs:
+      licensed_build_tools:
+        description: "I have reviewed the Microsoft Build Tools/SDK terms and am authorized to build this project."
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    if: ${{ inputs.licensed_build_tools == true }}
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - name: Checkout exact dispatched ref
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Prepare verified offline build inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Output "Source commit: $env:GITHUB_SHA"
+          Write-Output "Runner image: $env:ImageOS $env:ImageVersion"
+          python -I -B tools/windows/test_setup_classic.py
+          if ($LASTEXITCODE -ne 0) { throw 'Classic package regression failed' }
+          python -I -B tools/windows/test_setup_worker.py
+          if ($LASTEXITCODE -ne 0) { throw 'Worker package regression failed' }
+          python -I -B tools/windows/setup-worker-inputs.py --input-root "$env:RUNNER_TEMP\vox-worker-inputs"
+          if ($LASTEXITCODE -ne 0) { throw 'Verified build inputs failed' }
+          $rustArchive = Join-Path $env:RUNNER_TEMP 'rust-1.100.1-x86_64-pc-windows-msvc.tar.xz'
+          curl.exe --fail --silent --show-error --location --max-redirs 5 --proto '=https' --proto-redir '=https' --max-time 900 --max-filesize 206464308 --output $rustArchive 'https://static.rust-lang.org/dist/rust-1.100.1-x86_64-pc-windows-msvc.tar.xz'
+          if ($LASTEXITCODE -ne 0) { throw 'Fixed Rust archive acquisition failed' }
+          python -I -B tools/windows/setup-worker-rust-portable.py --archive $rustArchive --out "$env:RUNNER_TEMP\vox-rust-private"
+          if ($LASTEXITCODE -ne 0) { throw 'Private Rust archive verification or expansion failed' }
+
+      - name: Compile offline with exact preinstalled x64 toolchain
+        shell: cmd
+        run: |
+          @echo off
+          if not exist "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" exit /b 11
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64 10.0.22621.0 -vcvars_ver=14.44.35207
+          if errorlevel 1 exit /b 12
+          set "PATH=%RUNNER_TEMP%\vox-rust-private\bin;%PATH%"
+          python -I -B tools\windows\setup-worker-preflight.py
+          if errorlevel 1 exit /b 13
+          python -I -B tools\windows\setup-worker-release.py build --downloads "%RUNNER_TEMP%\vox-worker-inputs\downloads" --crate-cache "%RUNNER_TEMP%\vox-worker-inputs\crates" --new-work "%RUNNER_TEMP%\vox-worker-build" --out "%RUNNER_TEMP%\vox-worker-win-x64.zip"
+          if errorlevel 1 exit /b 14
+      - name: Create binary and corresponding source review set
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -I -B tools/windows/setup-worker-source-release.py --crate-cache "$env:RUNNER_TEMP\vox-worker-inputs\crates" --worker-zip "$env:RUNNER_TEMP\vox-worker-win-x64.zip" --out "$env:RUNNER_TEMP\vox-worker-artifacts"
+          if ($LASTEXITCODE -ne 0) { throw 'Source release packaging failed' }
+          Get-Content -LiteralPath "$env:RUNNER_TEMP\vox-worker-artifacts\RELEASE-MANIFEST.json"
+      - name: Store candidate, not release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vox-worker-win-x64-candidate-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/vox-worker-artifacts/vox-worker-win-x64.zip
+            ${{ runner.temp }}/vox-worker-artifacts/vox-worker-source.zip
+            ${{ runner.temp }}/vox-worker-artifacts/NOTICE.md
+            ${{ runner.temp }}/vox-worker-artifacts/RELEASE-MANIFEST.json
+          if-no-files-found: error
+          retention-days: 7

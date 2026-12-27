@@ -18,10 +18,22 @@ function stop(child){if(child?.exitCode===null){const done=new Promise(resolve=>
 try{
  assert.equal(sync(['--version']).trim(),version);sync(['--profile',profile,'--from-default-profile','web','--dump-config']);
  assert.ok(fs.existsSync(path.join(pd,'package.json')));
- const npmCli=path.join(path.dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
- const prefix=spawnSync(process.execPath,[npmCli,'--prefix',pd,'--cache',cache,'prefix'],{cwd:pd,env,encoding:'utf8',windowsHide:true});assert.equal(prefix.status,0);assert.equal(fs.realpathSync(prefix.stdout.trim()).toLowerCase(),fs.realpathSync(pd).toLowerCase());
- env.npm_config_prefix=pd;
- sync(['plugin','--profile',profile,'add','link:'+path.join(root,'packages','dsh-companion'),'link:'+path.join(root,'packages','dsh-memory'),'--offline']);
+ const pnroot=path.join(home,'pnpm-store'),pcache=path.join(home,'pnpm-cache'),phome=path.join(home,'pnpm-home');
+ for(const d of [pnroot,pcache,phome])fs.mkdirSync(d,{recursive:true});
+ const node=path.join(install,'resources','runtime','primary-runtime','dependencies','node','bin','node.exe'),pnpm=path.join(install,'resources','runtime','primary-runtime','dependencies','pnpm','bin','pnpm.cjs');
+ const revision=process.env.VOX_GUI_GIT_REVISION;assert.ok(!revision||/^[a-f0-9]{40}$/u.test(revision),'pinned public Git SHA only');
+ env.npm_config_prefix=pd;env.PNPM_HOME=phome;env.npm_config_offline=revision?'false':'true';
+ const penv={...env};delete penv.ELECTRON_RUN_AS_NODE;
+ const flags=['--config.store-dir='+pnroot,'--config.cache-dir='+pcache,'--config.offline='+!revision,'--config.ignore-scripts=true'];
+ const pp=(...a)=>{const p=spawnSync(node,[pnpm,'--dir='+pd,...flags,...a],{cwd:pd,env:penv,encoding:'utf8',windowsHide:true});assert.equal(p.status,0,p.stderr);return p.stdout.trim()};
+ assert.equal(pp('root').toLowerCase(),path.join(pd,'node_modules').toLowerCase());
+ assert.ok(pp('store','path').toLowerCase().startsWith(pnroot.toLowerCase()+path.sep));
+ assert.equal(pp('config','get','cache-dir').toLowerCase(),pcache.toLowerCase());
+ console.log(JSON.stringify({packageManagerProject:path.join(pd,'package.json'),store:pp('store','path'),cache:pcache,revision:revision??'local linked source'}));
+ const spec=n=>revision?'github:DongyueHAN/vox-assistant-plugin#'+revision+'&path:/packages/'+n:'link:'+path.join(root,'packages',n);
+ sync(['plugin','--profile',profile,'add',spec('dsh-companion'),spec('dsh-memory'),...flags]);
+ if(revision){const m=JSON.parse(fs.readFileSync(path.join(pd,'package.json'),'utf8'));for(const n of ['dsh-companion','dsh-memory'])assert.equal(m.dependencies['@vox/'+n],spec(n));}
+
  const patch=path.join(pd,'cordis.patch.yml'),original=fs.readFileSync(patch,'utf8').trim();
  const base=original.split(/\r?\n/).filter(line=>line.trim()&&!line.trim().startsWith('#')).join('\n');assert.ok(!base||base==='[]'||base.startsWith('- '));
  fs.writeFileSync(patch,(base&&base!=='[]'?original+'\n':'')+

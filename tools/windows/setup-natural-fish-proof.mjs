@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Explicit local reviewed source only. No network, no DSH or daily state.
+import assert from 'node:assert/strict';
+import {mkdir,copyFile,writeFile,readFile,readdir} from 'node:fs/promises';
+import {join,isAbsolute} from 'node:path';
+import {directPath,verifyBlob} from './setup-core.mjs';
+import {fishPins,provisionFish,checkFish} from './setup-natural.mjs';
+import fishLoader from '../../packages/dsh-companion/desktop-pet/fish-assets.cjs';
+const [rootArg,sourceArg,...extra]=process.argv.slice(2);
+if(extra.length||!isAbsolute(rootArg??'')||!isAbsolute(sourceArg??''))throw Error('Usage: node tools/windows/setup-natural-fish-proof.mjs <new absolute test root> <explicit reviewed seven-file local source>');
+const root=directPath(rootArg),source=directPath(sourceArg);
+for(const p of fishPins)await verifyBlob(join(source,p.id),p);
+assert.equal(fishLoader.readFishAssets(source).status,'ready');
+await mkdir(root); // new root, not existing; entire test writes only here
+const receipt=[];
+function pass(name){receipt.push({name,passed:true});console.log(JSON.stringify(receipt.at(-1)))}
+const resources=join(root,'resources'),cache=join(root,'cache');
+assert.equal(fishLoader.readFishAssets(join(resources,'absent')).status,'unavailable');
+await assert.rejects(provisionFish({root:resources,cache,offline:true}),/explicit/u);
+pass('default missing art is unavailable; no automatic provisioning');
+const local=join(root,'local');await mkdir(local);
+for(const p of fishPins)await copyFile(join(source,p.id),join(local,p.id),1);
+await writeFile(join(local,'unrelated.txt'),'do not copy');
+const opts={root:resources,cache,sourceDir:local,offline:true};
+const a=await provisionFish(opts);
+assert.equal(fishLoader.readFishAssets(a.fishAssets).status,'ready');
+assert.deepEqual((await readdir(a.fishAssets)).sort(),['.vox-runtime.json',...fishPins.map(p=>p.id)].sort());
+assert.deepEqual(await checkFish(opts),a);
+pass('reviewed local seven-file import and actual production loader ready; unrelated file omitted');
+assert.deepEqual(await provisionFish({root:resources,cache,offline:true}),a);
+pass('repeat use without source is verified/idempotent and does not fetch');
+const license=join(local,'LICENSE'),original=await readFile(license);const bad=Buffer.from(original);bad[0]^=1;
+await writeFile(license,bad);
+await assert.rejects(provisionFish({...opts,root:join(root,'bad-source')}),/mismatch/u);
+pass('same-size damaged source license hash rejected');
+await writeFile(license,original);
+const installedLicense=join(a.fishAssets,'LICENSE');await writeFile(installedLicense,bad);
+await assert.rejects(checkFish(opts),/differs/u);
+await assert.rejects(provisionFish({root:resources,cache,repair:true,offline:true}),/explicit/u);
+pass('damaged installation refused; no silent fetch even on Repair');
+assert.deepEqual(await provisionFish({...opts,repair:true}),a);
+assert.deepEqual(await readFile(installedLicense),original);
+const saved=(await readdir(resources)).filter(n=>n.startsWith('fish-art-')&&n.includes('.preserved-'));
+assert.equal(saved.length,1);assert.deepEqual(await readFile(join(resources,saved[0],'LICENSE')),bad);
+pass('explicit reviewed-source Repair restores exact bytes while preserving old directory');
+await mkdir(cache);for(const p of fishPins)await copyFile(join(source,p.id),join(cache,p.sha256+'.blob'),1);
+const b=await provisionFish({root:join(root,'offline-remote-mode'),cache,offline:true,fetchAuthorized:true});
+assert.deepEqual(await checkFish({root:join(root,'offline-remote-mode')}),b);
+assert.equal(fishLoader.readFishAssets(b.fishAssets).status,'ready');
+pass('explicit authorized download mode exercised offline using exact reviewed cache; no network');
+console.log(JSON.stringify({passed:receipt.length,sourceMode:'prior explicitly reviewed local files; authorized network mode exercised only with offline cache',bytes:fishPins.reduce((s,p)=>s+p.bytes,0),pinnedFiles:fishPins.length,receipt},null,2));

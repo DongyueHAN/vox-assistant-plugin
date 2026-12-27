@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "python": {
+    "id": "python-3.13.17-embed-amd64.zip",
+    "url": "https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip",
+    "sha256": "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
+    "bytes": 11441267,
+    "license": "PSF-2.0; accompanying LICENSE.txt and bundled third-party notices"
+  },
+  "wheels": [
+    {
+      "id": "flatbuffers-26.12.11-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/e6/7f/bcc7654037a71c703a330be75a85a76b0b548c8d0edbfe092a662d268724/flatbuffers-26.12.11-py3-none-any.whl",
+      "sha256": "d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3",
+      "bytes": 30962,
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "numpy-2.4.6-cp313-cp313-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/b5/cd/9cc4dc876fb065d5c220aae4d5e14826b2715331bb7618ce1fb07a679d99/numpy-2.4.6-cp313-cp313-win_amd64.whl",
+      "sha256": "c4fc99836233ea196540b17ab0983aff60ed07941751930f5f4d05bc3b3b7359",
+      "bytes": 12318598,
+      "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+    },
+    {
+      "id": "onnxruntime-1.31.1-cp313-cp313-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/59/bf/a1d282b4c753ba3e9b31f4c11abd2bc2390513dc5e3792ca3b78e42401c3/onnxruntime-1.31.1-cp313-cp313-win_amd64.whl",
+      "sha256": "0558f29d5f6ac09957390c9c5495931485ee8ae7f0ce781ccee86a0ae5c2348b",
+      "bytes": 14888304,
+      "license": "MIT"
+    },
+    {
+      "id": "packaging-26.4-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+      "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+      "bytes": 140049,
+      "license": "Apache-2.0 OR BSD-2-Clause"
+    },
+    {
+      "id": "protobuf-7.37.1-cp310-abi3-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/42/58/ad17a11e101083565f338e9d21aa31bff4a10a81cbfec25f3dc6153bee11/protobuf-7.37.1-cp310-abi3-win_amd64.whl",
+      "sha256": "95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8",
+      "bytes": 473735,
+      "license": "BSD-3-Clause"
+    },
+    {
+      "id": "sherpa_onnx_core-2.0.1-py3-none-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/68/ea/8f02cc34c19d956697dda2f2c470c14cd6b7af77f3ae855c514a86039b68/sherpa_onnx_core-2.0.1-py3-none-win_amd64.whl",
+      "sha256": "08890e9ea23ed2f59f81d5840c63b6b5cc8674d0f6e48d9069126a848aa0e022",
+      "bytes": 16663244,
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "sherpa_onnx-2.0.1-cp313-cp313-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/14/f1/b6460d62b670a08ec5bd4e8efc678378473e438274817fa8a7d6096f9eba/sherpa_onnx-2.0.1-cp313-cp313-win_amd64.whl",
+      "sha256": "9b3a0f2b97cd300747a44a78f134e729afe45ae627e7110e764710235b1828c9",
+      "bytes": 2179778,
+      "license": "Apache-2.0"
+    }
+  ],
+  "models": [
+    {
+      "id": "encoder.int8.onnx",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/resolve/8e40c43232a1c5c66c82111efc5820d3accca11b/encoder.int8.onnx",
+      "sha256": "81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a",
+      "bytes": 165462184,
+      "license": "Apache-2.0 (model card)"
+    },
+    {
+      "id": "decoder.int8.onnx",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/resolve/8e40c43232a1c5c66c82111efc5820d3accca11b/decoder.int8.onnx",
+      "sha256": "f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f",
+      "bytes": 71664561,
+      "license": "Apache-2.0 (model card)"
+    },
+    {
+      "id": "tokens.txt",
+      "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/resolve/8e40c43232a1c5c66c82111efc5820d3accca11b/tokens.txt",
+      "sha256": "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6",
+      "bytes": 75756,
+      "license": "Apache-2.0 (model card)"
+    },
+    {
+      "id": "smart-turn-v3.2-cpu.onnx",
+      "url": "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx",
+      "sha256": "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f",
+      "bytes": 8679182,
+      "license": "BSD-2-Clause (model card)"
+    }
+  ],
+  "electron": {
+    "id": "electron-v45.8.2-win32-x64.zip",
+    "url": "https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-win32-x64.zip",
+    "sha256": "995589212d0daceb6e37e828dcc565765c343aba9bf2b7acbc4f912c8b1be3b3",
+    "bytes": 158598101,
+    "license": "MIT; bundled Chromium and third-party notices retained"
+  },
+  "electronExeSha256": "6c5e608d5ad6aabc47d95d1ff1769187f511c8d25a3c825ea8c06f47a2063391",
+  "art": [
+    {
+      "id": "portrait.webp",
+      "url": "https://raw.githubusercontent.com/DongyueHAN/vox-assistant-plugin/cd8f353b36d73528e64e1f0098ae630be52c2798/assets/ui-media/portrait.webp",
+      "sha256": "bddd7fca4a36307eef592b8d9ee437f37a580011b9228c58b35ae47b944a2def",
+      "bytes": 36010,
+      "license": "Owner-authorized local use only; repository NOTICE does not grant general redistribution rights"
+    },
+    {
+      "id": "mark.webp",
+      "url": "https://raw.githubusercontent.com/DongyueHAN/vox-assistant-plugin/cd8f353b36d73528e64e1f0098ae630be52c2798/assets/ui-media/mark.webp",
+      "sha256": "b4420b2d163e36f76426b43d474003b060725d42d4e25e8b884e54d679b0707c",
+      "bytes": 45922,
+      "license": "Owner-authorized local use only; repository NOTICE does not grant general redistribution rights"
+    }
+  ]
+}

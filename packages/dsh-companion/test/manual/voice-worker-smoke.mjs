@@ -20,9 +20,11 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const voiceDir = resolve(here, '..', '..', 'voice');
+const args = process.argv.slice(2);
+const arg = name => { const i=args.indexOf(name); return i<0?undefined:args[i+1] };
+const voiceDir = arg('--engine-root') ? resolve(arg('--engine-root')) : resolve(here, '..', '..', 'voice');
 const nativeDir = join(voiceDir, 'native');
-const outDir = join(tmpdir(), `vox-voice-worker-smoke-${process.pid}`);
+const outDir = arg('--out-dir') ? resolve(arg('--out-dir')) : join(tmpdir(), 'vox-voice-worker-smoke-'+process.pid);
 
 const TTS_TEXT = '你好，今天的天气很好，我们来测试语音识别。';
 const WAKE_TEXT = '小紫小紫';
@@ -67,6 +69,7 @@ class Worker {
     this.label = label;
     this.child = spawn(join(nativeDir, label + '.exe'), args, {
       cwd: voiceDir,
+      env: {SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,TEMP:process.env.TEMP,TMP:process.env.TMP,PATH:join(process.env.SystemRoot,'System32'),OMP_NUM_THREADS:'2'},
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
