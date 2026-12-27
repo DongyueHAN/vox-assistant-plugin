@@ -7,7 +7,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {deflateRawSync,crc32} from 'node:zlib';
 import {acquire,verifyBlob,extractZip,ownedDirectory,directPath} from './setup-core.mjs';
-import {parse,ownsVersion} from './vox-setup.mjs';
+import {parse,ownsVersion,REVISION} from './vox-setup.mjs';
 import {WORKER_RELEASE,selectWorkerSource,verifyReleasedWorkerFiles} from './setup-worker-release-pin.mjs';
 const hash=d=>createHash('sha256').update(d).digest('hex');
 function fixture(t){
@@ -110,7 +110,7 @@ test('explicit profile, overlapping root, no automatic daily profile adoption',t
  const b=[...a];b[b.indexOf('--home')+1]=path.join(r,'resources','home');assert.throws(()=>parse(b),/Overlapping/);
 });
 test('interrupted owned upgrade recognizes only exact old/new owned Vox specs',()=>{
- const n='@vox/dsh-memory',old='github:DongyueHAN/vox-assistant-plugin#7f892368d86702c92cd9ddd2725fb343d11bc80a&path:/packages/dsh-memory',next='github:DongyueHAN/vox-assistant-plugin#1535f04c9d1fed71d0a23d41393a53666b307c1a&path:/packages/dsh-memory';
+ const n='@vox/dsh-memory',old='github:DongyueHAN/vox-assistant-plugin#1535f04c9d1fed71d0a23d41393a53666b307c1a&path:/packages/dsh-memory',next='github:DongyueHAN/vox-assistant-plugin#'+REVISION+'&path:/packages/dsh-memory';
  const pending={phase:'installing',owned:{[n]:next},priorOwned:{[n]:old}};
  assert.equal(ownsVersion(pending,n,old),true);assert.equal(ownsVersion(pending,n,next),true);
  assert.equal(ownsVersion(pending,n,'link:unowned'),false);assert.equal(ownsVersion(pending,n,undefined),false);

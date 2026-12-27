@@ -10,7 +10,7 @@ import fishLoader from '../../packages/dsh-companion/desktop-pet/fish-assets.cjs
 import {classicPins,provisionClassic,checkClassic} from './setup-classic.mjs';
 import {WORKER_RELEASE,selectWorkerSource} from './setup-worker-release-pin.mjs';
 import * as natural from './setup-natural.mjs';
-export const REVISION='1535f04c9d1fed71d0a23d41393a53666b307c1a';
+export const REVISION='559abdc07a6159d4f1b7bc030bc55b4245ad782c';
 const HOSTS=new Set(['0.3.0-rc.5','0.4.0-rc.1']), PNPM='11.28.5', NAMES=['@vox/dsh-memory','@vox/dsh-companion'];
 const source=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const same=(a,b)=>path.resolve(a).toLowerCase()===path.resolve(b).toLowerCase();

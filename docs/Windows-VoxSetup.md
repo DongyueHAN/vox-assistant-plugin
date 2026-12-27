@@ -44,7 +44,7 @@ Plan 输出目标、两个 Git 固定地址、所有下载文件 URL、精确大
 
 仍可显式传入 `-WorkerZip <reviewed-local-zip>` 与 `-WorkerSha256 <independently-verified-64-hex>`，两者必须同时提供；该模式不用默认发布下载。旧研发 `imported-lab-only` 不是正式发布，必须同时提供上述本地文件、独立哈希和 `-AllowImportedLabWorker`，本地研发例外永远不走默认路径。默认 Check 按固定发布包/Worker receipt 及两个 EXE 的实际字节、SHA 核验现有安装，无下载；显式本地例外 Check/Repair 同样须保留其明确参数。已部署不同 Worker 的用户应审查后执行 Repair，旧资源完整目录保留，不由 Install 悄悄覆盖。
 
-应用启动后，在对应真实原生会话按用户自己的需要切换“紫 · 助手”“紫 · 检索”和“紫 · 语音”，语音仍须独立确认录音权限。若桌宠已配置，用户从原生会话点击打开独立桌宠，才会启动 Electron；打开不表示自动开麦。模型账户由用户自行使用宿主合法登录，安装器不获取、复制或登录任何账户，不改变工作区 ACL 或 Agent Loop。
+应用启动后，在对应真实原生会话按用户自己的需要切换“紫 · 助手”和“紫 · 语音”；设置中的 DSH 全局历史检索默认关闭，须所有者独立明确确认。关闭助手不会单独禁止该会话成为授权的历史来源；旧逐会话来源开关已停用。原生 Chat 工具配置与全局历史授权互相独立。语音仍须独立确认录音权限。若桌宠已配置，用户从原生会话点击打开独立桌宠，才会启动 Electron；打开不表示自动开麦。模型账户由用户自行使用宿主合法登录，安装器不获取、复制或登录任何账户，不改变工作区 ACL 或 Agent Loop。
 
 ## 2.1 第三皮肤「大肥鱼」可选资源
 
@@ -62,9 +62,13 @@ Plan 输出目标、两个 Git 固定地址、所有下载文件 URL、精确大
 
 ## 2.2 旧版原生安装升级至当前 main
 
-原 setup-managed 且固定旧 7f89236 的同一 ResourceRoot/HomePath 可以直接执行新版 Install/Repair；不删除历史、长期记忆或工作区。新版官方 manager 接受新 Git 两包之前不发布新 startup JSON（旧版不能读取新增 fishAssets key）。失败时官方 manager 回滚依赖，程序校验旧依赖和 bundle 状态并恢复旧 receipt 字节，仍可启动旧版。意外中断的已知 previous/current ownership 限制仅修复本工具管理的确切两个 Vox 包，未知手工源不接管。
+对于已由 VoxSetup 管理、固定旧 `1535f04c9d1fed71d0a23d41393a53666b307c1a` 的同一 ResourceRoot/HomePath/CachePath/Profile，可执行新版 Install/Repair。不删除历史、长期记忆或工作区；新 Git 两包安装成功之前不发布新的 startup JSON；失败时核验旧依赖、bundle、receipt 状态并保持旧版可启动。未知手工安装源、非本工具管理的包不能直接接管。先完整关闭相同目标实例，保留原路径参数与合法素材配置，再执行 Plan。默认仍为隔离目标，不会自行选择日用 DSH home。
 
-本轮真实 7f89236 → 1535f04 离线失败/在线升级/卸载重装证实：旧长期记忆 ID、revision、scope 与原 Session 事件哈希不变，旧授权记录保留但不扩大；新全局历史授权默认为 OFF，启用仍需用户亲自明确确认。麦克风、唤醒和后台收音独立授权，不由安装器自动改变。
+历史 `7f89236 → 1535f04` 验收与本轮 `1535f04 → 559abdc` 验收不同。后者在实际官方签名 DSH 0.4.0-rc.1、专用新建 profile 中，通过官方 manager 下载精确旧/新 Git 两包；重复验证了故意离线升级失败、在线升级、Check、离线 Repair、卸载、重复卸载、重装、显式降级和再次升级。以前轮冻结默认路径及正式旧 4295510 源码分别完整通过，共两轮独立测试。合成原生 Session 事件哈希、记忆 ID/revision/scope、已有 legacy grant、已明确确认的全局授权，以及无关包/patch 均保留。离线失败时旧 receipt、startup JSON、profile manifest 字节级恢复/保持，旧版的原生记忆及历史功能仍可使用；31 个已校验缓存及同一个正式 Worker 始终不变（资源缓存复用，不是全冷下载）。
+
+旧 1535f04 已采用全局历史独立授权，安装升级不重新授权，也不抹除先前明确确认的选择。全新 profile 默认 OFF；实测当前产品 OFF 时不声明 `vox_history_search`，不确认不能重新开启，明确确认后可正常检索已授权历史。麦克风、唤醒、后台收音授权仍各自独立，安装器不自动改变。
+
+如果需要回到旧产品，先关闭目标实例，再用精确旧安装器源提交 `42955102736308c034e688d97ac3d01d1812ee71`、原目标和相同许可参数执行 Install/Check。它固定旧 1535f04；当前安装器固定 559abdc。上述两个方向已在隔离合成数据中验证。不是对任意历史版本/任意手工安装/真实用户数据的降级承诺；日用更新前仍先备份。
 
 ## 3. 日用实例（高级、显式授权）
 
@@ -104,5 +108,11 @@ $DailyResources = 'D:\VoxSetup\daily-resources'
 - `tools/windows/setup-natural-pins.json`、`tools/windows/setup-natural.md`：CPython 3.13.17 便携式隔离嵌入环境（不声称使用全局 Python 或标准 venv）、七个 wheel、四个自然模型、Electron 45.8.2 ZIP/EXE、两张共享图的锁。
 - `tools/windows/setup-core.test.mjs`、`setup-classic.test.mjs`、`test_setup_classic.py`、`setup-natural.test.mjs`：下载、哈希、断点、取消、恶意压缩包、权限、修复等。
 - `tools/windows/setup-lifecycle-proof.mjs`：专用测试 profile 本地 mock 原生会话和记忆验收。只对新建隔离 home 执行，绝不能传日用 home。
+- `tools/windows/setup-upgrade-proof.mjs`：历史 7f89236 → 1535f04 专项，只允许在仍固定 1535f04 的安装器（例如 4295510）运行；后续 pin 使用新的当前升级验收。
+- `tools/windows/setup-current-upgrade-proof.mjs` + `setup-current-upgrade-fixture.mjs`：本轮正式旧 4295510 → 新产品 pin 的复现专项，已用真实宿主完整运行。要求互不重叠、全在临时目录下的隔离官方 RC.1 宿主、干净旧安装器源码、待测新安装器源码、已验资源 cache 和新的 `a-b-upgrade-proof-*` 证明目录。命令形式如下；只能用于合成研发测试、确实接受非商业模型许可时明确传入参数，禁止传日用路径：
 
-当前两包 Git 安装地址仍固定为经过两代宿主验收的产品提交 1535f04c9d1fed71d0a23d41393a53666b307c1a（含三皮肤），正式 Worker pin 固定其构建提交 ede73af905e54d181756e9596bd84ce024422305。此次仅更新部署层，未修改 Agent、语音或记忆产品代码与对应源码/Worker 字节，不能无提示改成浮动分支。部署不增加记忆机制、工具授权或公开数据权威。
+```text
+node tools/windows/setup-current-upgrade-proof.mjs <isolated-RC1-host> <old-4295510-source> <new-setup-source> <verified-cache> <fresh-a-b-upgrade-proof-root> <A-full-product-SHA> --accept-zipvoice-noncommercial --revert
+```
+
+当前两包 Git 安装地址固定为经过两代实际宿主、分发包与完成提醒验收的产品提交 559abdc07a6159d4f1b7bc030bc55b4245ad782c（含三皮肤、共享语音策略、独立 Memory 命令与语音生命周期）。正式 Worker pin 仍固定其构建提交 ede73af905e54d181756e9596bd84ce024422305。此次部署提交只更换明确产品 pin，Worker 对应源码/二进制不变，不能无提示改成浮动分支。部署不增加记忆机制、工具授权或公开数据权威。

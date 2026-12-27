@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Historical 7f89236 -> 1535f04 proof; run from the installer revision that
+// still pins 1535f04 (e.g. 4295510), not a newer product-pinned Setup.
 // Run only against an old Setup-created, isolated, empty synthetic test home.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +10,8 @@ import {createServer} from 'node:net';
 import {createHash} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import assert from 'node:assert/strict';
+import {REVISION} from './vox-setup.mjs';
+assert.equal(REVISION,'1535f04c9d1fed71d0a23d41393a53666b307c1a','Historical 7f89236→1535f04 proof requires an installer pinned to 1535f04; use the current upgrade proof for a later pin.');
 const [host,home,res]=process.argv.slice(2).map(x=>path.resolve(x));
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const read=f=>JSON.parse(fs.readFileSync(f,'utf8').replace(/^\uFEFF/u,''));
