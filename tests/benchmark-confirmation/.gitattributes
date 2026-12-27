@@ -1,0 +1,3 @@
+# Freeze manifest uses byte SHA-256; don't alter checkout line endings.
+*.jsonl -text
+rules.json -text

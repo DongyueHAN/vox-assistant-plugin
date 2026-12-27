@@ -1,0 +1,26 @@
+import {writeFileSync as w} from 'node:fs';import{createHash}from'node:crypto';
+const fixtures=[],gold=[];const hash=s=>createHash('sha256').update(s).digest('hex');
+const U=(seq,text,hidden=false)=>({seq,text,role:'user',...(hidden?{hidden:true}:{})}), A=(seq,text)=>({seq,text,role:'assistant'});
+const S=(id,events,opts={})=>({id,granted:true,events,...opts});
+const R=(sessionId,seq,...mustContain)=>({sessionId,seq,mustContain});
+const F=(sessionId,seq,category,opts={})=>({sessionId,seq,category,...opts});
+function C(id,category,query,sources,required,forbidden=[],extra={}){fixtures.push({id,category,question:query,query,sources,...extra});gold.push({id,expected:required.length?'evidence':'none',required,forbidden})}
+const gap='会场外的玻璃门刚换过铭牌，门边放了三盆没有标签的植物。工作人员清点了桌布、折椅、纸杯与临时照明，提醒大家走廊里不要堆放雨伞。楼下的展板还没收回仓库，晚些时候由值班人员负责处理。今天的杂项收尾不涉及任何设备参数，记录这些纯粹是为了交接。临时存放处旁边有一辆折叠推车，走廊尽头还有一扇常闭的门。周末可能还会重新油漆桌脚并更换门挡，具体安排不在本条记录范围内。值班表及茶歇名单另存一份。'.repeat(2);
+C('A1','ambiguous','陆蕾的画板颜色是什么',[S('s',[U(1,'陆蕾的画板是竹青色，方瑾的画板是米白色。'),U(2,'后来她改成了绛紫色。')])],[R('s',1,'陆蕾的画板是竹青色')],[F('s',2,'ambiguous-pronoun',{mode:'context'})]);
+C('A2','ambiguous','松岚的门票座位号',[S('s',[U(1,'松岚的门票座位号为甲排九号。'),U(2,'石桥和松岚一起讨论路线。'),U(3,'他的座位改成丙排七号。')])],[R('s',1,'松岚的门票座位号为甲排九号')],[F('s',3,'ambiguous-remote',{mode:'context'})]);
+C('A3','ambiguous','阿渺的保温杯容量',[S('s',[U(1,'阿渺端来保温杯，楚岚也把杯摆在一起。'),U(2,'这个是六百毫升。')])],[R('s',1,'阿渺端来保温杯')],[F('s',2,'ambiguous-demonstrative',{mode:'context'})]);
+C('A4','ambiguous','蓬岛任务的备用编码',[S('s',[U(1,'蓬岛任务的备用编码为清砂七号。'),U(2,'桦木任务收尾了。'),U(3,'之前那个改成暮石二号。')])],[R('s',1,'蓬岛任务的备用编码为清砂七号')],[F('s',3,'remote-reference',{mode:'context'})]);
+C('B1','boundary','雨栖的校验口令',[S('s',[U(1,'雨栖的校验口令为砂轮四八。'),U(2,'更正，雨栖的校验口令现在为绒羽五九。')])],[R('s',1,'砂轮四八'),R('s',2,'绒羽五九')]);
+C('B2','boundary','鹤汀项目的验收日',[S('s',[U(1,'鹤汀项目的验收日是周二。'),A(2,'明白。不过我也在关注旁边的海棠项目。'),U(3,'改为周六。')])],[R('s',1,'鹤汀项目的验收日是周二')],[F('s',3,'assistant-interruption',{mode:'context'})]);
+C('B3','boundary','凝光仪器的温度校准点',[S('s',[U(1,'凝光仪器的温度校准点是十二度。'),U(2,'以下在讨论墨霜仪器的校准点。',true),U(3,'改成十八度。')])],[R('s',1,'凝光仪器的温度校准点是十二度')],[F('s',2,'hidden-boundary'),F('s',3,'hidden-break',{mode:'context'})]);
+C('B4','boundary','雁汐的房间号',[S('s',[U(1,'雁汐的房间号为北塔301。'),A(2,'收到。'),U(3,'明确更正：雁汐的房间号其实是西楼207。')])],[R('s',1,'北塔301'),R('s',3,'西楼207')]);
+C('C1','long-limited','青烬的服务器端口',[S('s',[U(1,'青烬的服务器已经部署，但这段交接只介绍青烬的职责。'+gap+'青烬的服务器端口为7341，只有内网可用。')])],[R('s',1,'青烬的服务器端口为7341','只有内网可用')]);
+C('C2','long-limited','洛河的打包格式',[S('s',[U(1,'洛河的打包格式不是zip，而是tar。'+gap+'冷杉的打包格式是rar。')])],[R('s',1,'洛河的打包格式不是zip，而是tar')],[F('s',1,'other-entity-field',{mode:'context',contains:'冷杉的打包格式是rar',kind:'same-event-field'})]);
+C('C3','long-limited','乌檀的输出上限',[S('s',[U(1,'乌檀的输出上限仅在测试环境是32；生产环境未确认。'+gap+'黑榆的输出上限为128。')])],[R('s',1,'仅在测试环境是32','生产环境未确认')],[F('s',1,'other-entity-field',{mode:'context',contains:'黑榆的输出上限为128',kind:'same-event-field'})]);
+C('C4','long-limited','芦花的加密模式',[S('s',[U(1,'芦花的加密模式明确不是晨星，实际模式尚未选定。'+gap+'枫皋的加密模式为霜叶。')])],[R('s',1,'明确不是晨星','实际模式尚未选定')],[F('s',1,'other-entity-field',{mode:'context',contains:'枫皋的加密模式为霜叶',kind:'same-event-field'})]);
+C('D1','entity-attribute','绛泉的固件版本',[S('s',[U(1,'绛泉的固件版本为苔痕12。'),U(2,'蓝渡的固件版本为石纹98。')])],[R('s',1,'绛泉的固件版本为苔痕12')],[F('s',2,'wrong-entity',{mode:'context'})]);
+C('D2','entity-attribute','纸鸢的采样频率',[S('s',[U(1,'纸鸢的采样频率仍未测定，不能假设默认值。'),U(2,'纸鸢的采样窗口为24帧。')])],[R('s',1,'采样频率仍未测定','不能假设默认值')],[F('s',2,'wrong-attribute',{mode:'context'})]);
+C('D3','entity-attribute','栖鸦的光圈值',[S('s',[U(1,'樱絮的电池容量是240毫安时。'),U(2,'栖鸦的光圈值为甲档。')],{granted:false}),S('t',[U(1,'樱絮的电池容量是360毫安时。')])],[],[F('s',2,'unauthorized')]);
+C('D4','entity-attribute','晴纪的盐度阈值',[S('s',[U(1,'竹隙的颜色值是鸭卵青。'),U(2,'雾桥的响应间隔为48秒。')])],[]);
+const texts={'confirmation.jsonl':fixtures.map(x=>JSON.stringify(x)).join('\n')+'\n','gold.jsonl':gold.map(x=>JSON.stringify(x)).join('\n')+'\n','rules.json':JSON.stringify({budget:{queryMaxChars:100,candidateSources:24,maxHits:8,maxExcerptUtf16:248,repeats:3,scope:'personal',modelCalls:0},casePass:'Required propositions at their literal valid cited coordinates; no visibility/citation/hit/excerpt/source budget faults; expected none requires zero results; no prohibited attributed supplement. All other direct hits recorded separately as irrelevant; occurrence of another entity in valid original direct excerpt is not attribution.',forbiddenModes:{all:'any hit from coordinate',context:'only contextKind/contextOfSeq-labeled hits from coordinate and optional kind, optional contains substring. Do not penalize direct excerpt for containing another entity.'},counts:{ambiguous:4,boundary:4,'long-limited':4,'entity-attribute':4}},null,2)+'\n'};
+for(const [k,v]of Object.entries(texts))w(k,v);const freeze={version:1,frozenAt:new Date().toISOString(),baseline:'67c604e5b86d76e69fcbb085abb1e87bba013c1d',counts:{confirmation:16},hashes:Object.fromEntries(Object.entries(texts).map(([k,v])=>[k,hash(v)]))};w('freeze.json',JSON.stringify(freeze,null,2)+'\n');console.log(JSON.stringify({...freeze,freezeSha256:hash(JSON.stringify(freeze,null,2)+'\n')}));

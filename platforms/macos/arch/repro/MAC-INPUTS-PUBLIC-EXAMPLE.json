@@ -1,0 +1,35 @@
+{
+  "assets": {
+    "voice/asr/model.int8.onnx": null,
+    "voice/asr/tokens.txt": null,
+    "voice/silero_vad.onnx": null,
+    "voice/studio/reference.txt": null,
+    "voice/studio/reference.wav": null,
+    "voice/studio/profile.json": null,
+    "voice/wake-cues/SHA256SUMS": null,
+    "voice/native/libsherpa-onnx-c-api.dylib": null,
+    "voice/native/libonnxruntime.dylib": null,
+    "voice/studio/zipvoice/decoder.int8.onnx": null,
+    "voice/studio/zipvoice/encoder.int8.onnx": null,
+    "voice/studio/zipvoice/vocos_24khz.onnx": null,
+    "voice/studio/zipvoice/lexicon.txt": null,
+    "voice/studio/zipvoice/tokens.txt": null,
+    "voice/kws-wenetspeech/decoder.int8.onnx": null,
+    "voice/kws-wenetspeech/encoder.int8.onnx": null,
+    "voice/kws-wenetspeech/joiner.int8.onnx": null,
+    "voice/kws-wenetspeech/keywords.txt": null,
+    "voice/kws-wenetspeech/tokens.txt": null,
+    "voice/kws-wenetspeech/SHA256SUMS": null
+  },
+  "renderer": {
+    "portrait.webp": null,
+    "mark.webp": null,
+    "wake-1.pcm": null,
+    "wake-2.pcm": null,
+    "wake-3.pcm": null
+  },
+  "headers": {
+    "sherpa-onnx/c-api/c-api.h": "1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd",
+    "onnxruntime_c_api.h": "7e47eb78563da119f740dc0ddfda96800e779e0bcbd169a9a49e9c10746c4cd5"
+  }
+}

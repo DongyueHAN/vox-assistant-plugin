@@ -1,0 +1,89 @@
+{
+  "name": "@vox/dsh-companion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Xiaozi, a low-risk DSH companion preset and native-Agent bridge",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-api-remote-access",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-session-status",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-primitives",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src/*.js",
+    "startup-config.example.json",
+    "voice/*.mjs",
+    "voice/input.js",
+    "voice/duplex/*.mjs",
+    "voice/duplex/*.py",
+    "vendor/ws/*.js",
+    "vendor/ws/*.mjs",
+    "vendor/ws/lib/*.js",
+    "vendor/ws/package.json",
+    "vendor/ws/LICENSE",
+    "vendor/ws/README.md",
+    "demo/*.mjs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "icon.svg",
+    "macos/voice/*.mjs",
+    "macos/voice/input.js",
+    "macos/demo/*.mjs",
+    "macos/repro/cpal/Cargo.toml",
+    "macos/repro/cpal/*.lock",
+    "macos/repro/cpal/src/*.rs",
+    "macos/repro/reviewed-worker/src/*.rs",
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/build.rs",
+    "native/bridge.c",
+    "native/numbers.json",
+    "native/src/*.rs",
+    "macos/native/Cargo.toml",
+    "macos/native/Cargo.lock",
+    "macos/native/build.rs",
+    "macos/native/bridge.c",
+    "macos/native/numbers.json",
+    "macos/native/src/*.rs",
+    "THIRD-PARTY.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22",
+    "dsh": "^0.3.0-rc.5 || =0.4.0-rc.1"
+  },
+  "license": "GPL-3.0-only",
+  "dependencies": {
+    "zod": "4.6.6"
+  }
+}

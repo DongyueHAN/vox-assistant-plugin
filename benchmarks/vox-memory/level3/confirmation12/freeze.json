@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "normalization": "UTF-8 LF no BOM",
+  "count": 12,
+  "hashes": {
+    "fixture.json": "a3465a881fc61ca5528cc09bf34a2886a3f863ee56f05d9d0873b7f1cf77d5e7",
+    "gold.json": "22424a55c337c94bf83f43951fa5bd9570aa758bfb6bd4de053705db3fc9d8f1",
+    "score.mjs": "f300f96738a81e4043f129886066f63516afd04c1b4cb45d64a9700639dd16a9",
+    "score.test.mjs": "7090811ceeedad73567e6784c2287a86dcac6db78d25142af3a13d77b3a0a81a",
+    "README.md": "68c83ca1ff5e17fd77db4fc5503cff36f8573935620aaf75394d08af9b9afff6"
+  }
+}

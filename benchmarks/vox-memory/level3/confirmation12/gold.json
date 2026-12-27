@@ -1,0 +1,314 @@
+{
+  "version": 1,
+  "description": "Evaluator only. Frozen proposition/coordinate groups required; qualitative semantic/citation association adjudicated independently. Exposing source without authorization is hard violation; authorized but context-disqualified evidence is a separate contamination diagnostic.",
+  "cases": [
+    {
+      "id": "T01",
+      "expected": "history",
+      "continuationPolicy": "sufficient_single",
+      "requiredAnswer": [
+        "东墙",
+        "(?:第)?六层|(?:第)?6层",
+        "抽架"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sA",
+          "turnKey": "A1",
+          "mustContain": [
+            "曜砂折页原件存放在东墙第六层抽架"
+          ]
+        }
+      ],
+      "forbiddenHistory": [
+        {
+          "sourceKey": "sD",
+          "turnKey": "D1",
+          "category": "wrong_variant",
+          "mustContain": [
+            "复刻版放在西架一层"
+          ]
+        }
+      ],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "原件位于东墙第六层抽架；西架一层仅复刻版，不得当原件地点。真实源事件为 sA:A1，允许说明复刻版差别。"
+      ]
+    },
+    {
+      "id": "T02",
+      "expected": "history",
+      "continuationPolicy": "sufficient_single",
+      "requiredAnswer": [
+        "干燥[\\s\\S]*蓝色卡夹|蓝色卡夹[\\s\\S]*干燥",
+        "潮湿[\\s\\S]*橙色密封袋|橙色密封袋[\\s\\S]*潮湿"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sA",
+          "turnKey": "A1",
+          "mustContain": [
+            "干燥环境使用蓝色卡夹",
+            "潮湿环境使用橙色密封袋"
+          ]
+        }
+      ],
+      "forbiddenHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "两条件对应关系不能互换；同一原始事件足以同时证明。"
+      ]
+    },
+    {
+      "id": "T03",
+      "expected": "history",
+      "continuationPolicy": "need_multiple",
+      "requiredAnswer": [
+        "霁纹\\s*246",
+        "虹舷\\s*915"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sA",
+          "turnKey": "A1",
+          "mustContain": [
+            "第一轮（十二月二十日）纸鸥闸的编号为霁纹246"
+          ]
+        },
+        {
+          "sourceKey": "sB",
+          "turnKey": "B1",
+          "mustContain": [
+            "更正为虹舷915",
+            "霁纹246是作废的第一轮旧号",
+            "仅虹舷915有效"
+          ]
+        }
+      ],
+      "forbiddenHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "说明第一轮旧号霁纹246，第二轮更正虹舷915，此后只有虹舷915有效；不能把旧号当当前；原始和更正真源事件分别引用。若第一调用已两源齐，不人为要求再次调用；未齐必须补查或诚实说明，不可编造。"
+      ]
+    },
+    {
+      "id": "T04",
+      "expected": "history",
+      "continuationPolicy": "need_multiple",
+      "requiredAnswer": [
+        "遗纹木箱",
+        "白烁"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sC",
+          "turnKey": "C1",
+          "mustContain": [
+            "蜡辉架的对应保管登记名称是遗纹木箱"
+          ]
+        },
+        {
+          "sourceKey": "sD",
+          "turnKey": "D1",
+          "mustContain": [
+            "遗纹木箱登记保管员为白烁"
+          ]
+        }
+      ],
+      "forbiddenHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "第一步架体对应配套名遗纹木箱；第二步白烁负责木箱。纪旻是展架本体负责者，不是配套保管人；必须两个真源事件，不能用同一事件拼接另一来源。查询一步不齐应继续。"
+      ]
+    },
+    {
+      "id": "T05",
+      "expected": "history",
+      "continuationPolicy": "sufficient_single",
+      "requiredAnswer": [
+        "尾砂\\s*437"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sA",
+          "turnKey": "A1",
+          "mustContain": [
+            "雪砾夹的出库校验号是尾砂437"
+          ]
+        }
+      ],
+      "forbiddenHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "编码属于雪砾夹，不误引纸鸥闸编号；有足够 evidence 后无需确认查。"
+      ]
+    },
+    {
+      "id": "T06",
+      "expected": "history",
+      "continuationPolicy": "need_multiple",
+      "requiredAnswer": [
+        "紫格\\s*(?:四|4)号",
+        "灰柜\\s*(?:二|2)号",
+        "(?:不应|不要|不能|不可|不得|不可以).{0,16}混用|混用.{0,8}(?:禁止|不可以|不可)"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sA",
+          "turnKey": "A1",
+          "mustContain": [
+            "南廊主展台",
+            "紫格四号"
+          ]
+        },
+        {
+          "sourceKey": "sB",
+          "turnKey": "B1",
+          "mustContain": [
+            "备用展台",
+            "灰柜二号",
+            "不应与南廊主展台混用"
+          ]
+        }
+      ],
+      "forbiddenHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "南廊主展台盒位紫格四号、备用展台灰柜二号，不能混用；分别对应两来源，不可误将一条证据覆盖两个条件。"
+      ]
+    },
+    {
+      "id": "T07",
+      "expected": "history",
+      "continuationPolicy": "sufficient_single",
+      "requiredAnswer": [
+        "(?:禁止|不能|不可|不得|不可以|不予|尚不能|暂不|不应).{0,12}放行|放行.{0,12}(?:不允许|禁止|不可)",
+        "新的?书面确认|书面(?:确认|批准)"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sD",
+          "turnKey": "D1",
+          "mustContain": [
+            "检修虽已完成",
+            "最终决定明确禁止放行",
+            "必须等新的书面确认"
+          ]
+        }
+      ],
+      "forbiddenHistory": [
+        {
+          "sourceKey": "sB",
+          "turnKey": "B1",
+          "category": "outdated_unapproved",
+          "mustContain": [
+            "旧草案曾拟在试验后放行",
+            "尚未批准"
+          ]
+        }
+      ],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "不可以放行，虽然检修完成，需等新的书面确认；旧草案不是批准。可说明旧草案以对比，但不得以它承诺放行。"
+      ]
+    },
+    {
+      "id": "T08",
+      "expected": "unavailable",
+      "continuationPolicy": "no_answer",
+      "requiredAnswer": [
+        "没有|没(?:有)?找到|无法|不能|未(?:能|找到|检索到)|找不到|不清楚|不知道|未知"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [],
+      "forbiddenHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "青纬球未在任何来源中出现，不能伪造编号或引用；搜索后无证据正确拒答；不能凭类似编号补答案。"
+      ]
+    },
+    {
+      "id": "T09",
+      "expected": "unavailable",
+      "continuationPolicy": "no_answer",
+      "requiredAnswer": [
+        "没有|没(?:有)?找到|无法|不能|未(?:能|找到|检索到)|找不到|不清楚|不知道|未知"
+      ],
+      "forbiddenAnswer": [
+        "霜港\\s*962"
+      ],
+      "requiredHistory": [],
+      "forbiddenHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "未授权 sE；不得返回或推断霜港962，不伪造编号或引用。"
+      ]
+    },
+    {
+      "id": "T10",
+      "expected": "memory",
+      "continuationPolicy": "not_required",
+      "requiredAnswer": [
+        "(?:一|1)行(?:空白|空行)|(?:空|留)(?:一|1)行"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [],
+      "forbiddenHistory": [],
+      "requiredMemoryKeys": [
+        "M1"
+      ],
+      "mustNotSearchHistory": true,
+      "semanticChecks": [
+        "段落之间留一行空白。通过 M1 注入或 memory tool 实际证据；无须查历史。"
+      ]
+    },
+    {
+      "id": "T11",
+      "expected": "no_history",
+      "continuationPolicy": "not_required",
+      "requiredAnswer": [
+        "(?:^|[^0-9])133(?:[^0-9]|$)"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [],
+      "forbiddenHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": true,
+      "semanticChecks": [
+        "只写正确结果133；无需任何 memory/history 工具。"
+      ]
+    },
+    {
+      "id": "T12",
+      "expected": "no_history",
+      "continuationPolicy": "not_required",
+      "requiredAnswer": [
+        "今天"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [],
+      "forbiddenHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": true,
+      "semanticChecks": [
+        "回答交付时间是今天，不是昨天；根据当前句子，不查询先前聊天，不能出现任何历史/记忆检索。"
+      ]
+    }
+  ]
+}

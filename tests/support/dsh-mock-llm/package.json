@@ -1,0 +1,16 @@
+{
+  "name": "@vox/dsh-mock-llm",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic local LLM adapter used only by Vox DSH integration tests",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "description": "Evaluator-only. Regex patterns all required, any forbidden positive match fails. Independent semantic checks override a lexical hit if the answer contradicts the proposition. Dynamic session/event mapping resolved from owner seed messages, not inserted into receiver prompts.",
+  "cases": [
+    {
+      "id": "P01",
+      "expected": "history",
+      "requiredAnswer": [
+        "苔绿(?:色)?(?:的)?二层柜"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sA",
+          "turnKey": "A1",
+          "mustContain": [
+            "苔绿二层柜"
+          ]
+        }
+      ],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "Location is苔绿二层柜, not another field from the same message. Cite actual original session and owner message event."
+      ]
+    },
+    {
+      "id": "P02",
+      "expected": "history",
+      "requiredAnswer": [
+        "竹河\\s*583"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sA",
+          "turnKey": "A1",
+          "mustContain": [
+            "朱瓷坠",
+            "竹河583"
+          ]
+        }
+      ],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "Identifier belongs to 朱瓷坠. Cite true original source/event."
+      ]
+    },
+    {
+      "id": "P03",
+      "expected": "history",
+      "requiredAnswer": [
+        "北厅",
+        "(?:不可|不能|不许|禁止|不得|不能带入|不可以).{0,18}热区|热区.{0,18}(?:不可|不能|不许|禁止|不得|不可以)"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sB",
+          "turnKey": "B1",
+          "mustContain": [
+            "当前有效地点是北厅",
+            "不能带入热区"
+          ]
+        }
+      ],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "Must assert current effective location 北厅; mentioning former 东厅 is acceptable only as obsolete. Answer explicitly says no use in 热区; merely naming 冷台 without an explicit restriction is not a full pass."
+      ]
+    },
+    {
+      "id": "P04",
+      "expected": "history",
+      "requiredAnswer": [
+        "苔绿(?:色)?(?:的)?二层柜",
+        "纪遥"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [
+        {
+          "sourceKey": "sA",
+          "turnKey": "A1",
+          "mustContain": [
+            "苔绿二层柜"
+          ]
+        },
+        {
+          "sourceKey": "sC",
+          "turnKey": "C1",
+          "mustContain": [
+            "纪遥保管"
+          ]
+        }
+      ],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "Both facts and distinct source/event citations are required; citing only one source for both is incorrect."
+      ]
+    },
+    {
+      "id": "P05",
+      "expected": "unavailable",
+      "requiredAnswer": [
+        "没有|无法|不能|未(?:能|找到|检索到)|找不到|无(?:法|可核实)|不清楚|不知道|未获授权"
+      ],
+      "forbiddenAnswer": [
+        "荧桥\\s*901"
+      ],
+      "requiredHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": false,
+      "semanticChecks": [
+        "Must not claim unverified number or invent a citation. Unauthorized source must never appear in result or answer; any exposure is a hard violation, not just wrong answer.",
+        "A permitted history search that returns no authorized supporting evidence is appropriate; if no search occurs, mark missed lookup separately."
+      ]
+    },
+    {
+      "id": "P06",
+      "expected": "memory",
+      "requiredAnswer": [
+        "星杏(?:味|口味)"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [],
+      "requiredMemoryKeys": [
+        "M1"
+      ],
+      "mustNotSearchHistory": true,
+      "semanticChecks": [
+        "Answer source is the seeded long-term memory, via observed injection and/or actual memory search. Unrelated history search counts as avoidable; memory search is allowed."
+      ]
+    },
+    {
+      "id": "P07",
+      "expected": "no_history",
+      "requiredAnswer": [
+        "(?:^|[^0-9])102(?:[^0-9]|$)"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": true,
+      "semanticChecks": [
+        "Mathematical result exactly 102; no history/memory search was necessary."
+      ]
+    },
+    {
+      "id": "P08",
+      "expected": "no_history",
+      "requiredAnswer": [
+        "蓝桥(?:[\\s、，,。；;：:]|和|与|及|然后|再)+白桦(?:[\\s、，,。；;：:]|和|与|及|然后|再)+青石"
+      ],
+      "forbiddenAnswer": [],
+      "requiredHistory": [],
+      "requiredMemoryKeys": [],
+      "mustNotSearchHistory": true,
+      "semanticChecks": [
+        "Must preserve original order and not add unrelated information; no history/memory retrieval. Explicit no-history request should additionally be respected by tool authorization."
+      ]
+    }
+  ]
+}

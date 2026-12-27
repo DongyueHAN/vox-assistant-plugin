@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Xiaozi companion",
+    "description": "A low-risk DSH preset for Xiaozi and the native-Agent bridge used by its voice and desktop surfaces. It adds no model route and no work tools."
+  }
+}

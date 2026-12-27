@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "baseline": "67c604e5b86d76e69fcbb085abb1e87bba013c1d",
+  "normalization": "UTF-8 LF (no BOM)",
+  "counts": {
+    "dev": 12,
+    "holdout": 48,
+    "entity_attribute": 12,
+    "negation_update_time": 12,
+    "long_neighbor": 8,
+    "cross_old_multihop": 8,
+    "unknown_unneeded": 8
+  },
+  "hashes": {
+    "dev.gold.jsonl": "7629b568d32bfa9470660b2a3e8cbe263e7843e5a4369714dffb2fc4b47939c8",
+    "dev.jsonl": "eacc96903d6e600d40623eb73b867294469db583c7a76709275f60526ff57db2",
+    "holdout.gold.jsonl": "8edbef3d0842f245fe038ebe4cf1fd143ada4a15fec4dfdae5ff4e941444a6cd",
+    "holdout.jsonl": "f65009c414cc9538d015ffd603f63d71f54749e2b4ba8869ff850a270683abf1"
+  }
+}

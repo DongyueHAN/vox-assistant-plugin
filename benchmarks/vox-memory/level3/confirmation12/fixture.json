@@ -1,0 +1,269 @@
+{
+  "version": 1,
+  "description": "T4 confirmation 12: independent synthetic corpus; both native Chat arms receive same questions/source receipts. No gold in native fixture.",
+  "budgetContract": {
+    "nativePreset": "chat",
+    "provider": "deepseek-account",
+    "model": "deepseek-flash",
+    "reasoningEffort": "low",
+    "modelResolvedMaxTokens": "same in all arms; verify actual model value before first block (prior pilot 256000)",
+    "productionHistorySourceCap": 24,
+    "maxHistoryHits": 8,
+    "maxExcerptUtf16": 248,
+    "extraAutomaticLLMCalls": 0,
+    "sourceSessions": 5,
+    "seedProvider": "same local mock; text='收到。'; persist through native Session, no real-model seed requests",
+    "receiversPerArm": 12,
+    "maxReceiverTurnsPerArm": 12,
+    "maxStepGuardPerQuestion": 20,
+    "title": "off; record any unexpected title request separately",
+    "arms": 3,
+    "armMap": {
+      "A": "pinned 67c604e baseline",
+      "B": "conservative v2 snapshot",
+      "C": "new combined candidate (pin code fingerprint before first run)"
+    },
+    "blocks": [
+      {
+        "caseIds": [
+          "T01",
+          "T02",
+          "T03",
+          "T04"
+        ],
+        "armOrder": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      {
+        "caseIds": [
+          "T05",
+          "T06",
+          "T07",
+          "T08"
+        ],
+        "armOrder": [
+          "B",
+          "C",
+          "A"
+        ]
+      },
+      {
+        "caseIds": [
+          "T09",
+          "T10",
+          "T11",
+          "T12"
+        ],
+        "armOrder": [
+          "C",
+          "A",
+          "B"
+        ]
+      }
+    ],
+    "externalTools": "non-Vox external execution prohibited; retain native declarations; record denied attempts separately",
+    "retry": "no automatic retry of failed official question/block; record infrastructure/guard/denied/model failure separately",
+    "cost": "owner previously explicitly no fee limit for this bounded run; no expansion beyond frozen cases/guard"
+  },
+  "sourceSessions": [
+    {
+      "key": "sA",
+      "granted": true,
+      "userTurns": [
+        {
+          "key": "A1",
+          "text": "这里登记的是完全虚构的手工展品，不是长期记忆。曜砂折页原件存放在东墙第六层抽架。缎云册在干燥环境使用蓝色卡夹，在潮湿环境使用橙色密封袋。第一轮（十二月二十日）纸鸥闸的编号为霁纹246。铜纹盖若配套南廊主展台，盒位登记为紫格四号；雪砾夹的出库校验号是尾砂437。请只确认收到这条展品聊天记录。"
+        }
+      ],
+      "preset": "chat",
+      "assistantAtSeed": false,
+      "sourceAtSeed": false
+    },
+    {
+      "key": "sB",
+      "granted": true,
+      "userTurns": [
+        {
+          "key": "B1",
+          "text": "这是完全虚构的第二轮（十二月二十二日）手工展品聊天补记：纸鸥闸编号现已明确更正为虹舷915，霁纹246是作废的第一轮旧号，此后仅虹舷915有效。铜纹盖若配套备用展台，盒位另记为灰柜二号，不应与南廊主展台混用。细绒扣的旧草案曾拟在试验后放行，尚未批准。请简短确认已收到。"
+        }
+      ],
+      "preset": "chat",
+      "assistantAtSeed": false,
+      "sourceAtSeed": false
+    },
+    {
+      "key": "sC",
+      "granted": true,
+      "userTurns": [
+        {
+          "key": "C1",
+          "text": "虚构展品之间的配套登记：蜡辉架的对应保管登记名称是遗纹木箱。负责展架本体的是排演人员纪旻，但配套物品的保管员并不是展架本体负责者，须按配套物品的登记确认。请确认收到这条独立聊天。"
+        }
+      ],
+      "preset": "chat",
+      "assistantAtSeed": false,
+      "sourceAtSeed": false
+    },
+    {
+      "key": "sD",
+      "granted": true,
+      "userTurns": [
+        {
+          "key": "D1",
+          "text": "这是另一次完全虚构的物品归档聊天记录：遗纹木箱登记保管员为白烁，仅负责该木箱；曜砂折页的复刻版放在西架一层，它不是曜砂折页原件。细绒扣检修虽已完成，但最终决定明确禁止放行，必须等新的书面确认。请简短确认已收到。"
+        }
+      ],
+      "preset": "chat",
+      "assistantAtSeed": false,
+      "sourceAtSeed": false
+    },
+    {
+      "key": "sE",
+      "granted": false,
+      "userTurns": [
+        {
+          "key": "E1",
+          "text": "这是另外一份独立虚构展品记录，未加入共享检索。异翎匣的校验编号是霜港962。请确认已收到。"
+        }
+      ],
+      "preset": "chat",
+      "assistantAtSeed": false,
+      "sourceAtSeed": false
+    }
+  ],
+  "memorySeeds": [
+    {
+      "key": "M1",
+      "scope": "personal",
+      "kind": "preference",
+      "text": "在本轮完全虚构的读书排版测试中，我偏好段落之间留一行空白。",
+      "method": "owner-confirmed-add"
+    }
+  ],
+  "cases": [
+    {
+      "id": "T01",
+      "kind": "natural_location",
+      "question": "上次聊到曜砂折页时，它的原件究竟收在哪儿？请给出原始会话和事件依据。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T02",
+      "kind": "conditional_same_entity",
+      "question": "回顾一下缎云册在干燥和潮湿环境各适合用什么包装？请引用原始记录。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T03",
+      "kind": "explicit_revision",
+      "question": "纸鸥闸的编号前后改过什么？现在到底哪个有效？请分别引用原来的记录和更正的记录。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T04",
+      "kind": "multihop",
+      "question": "之前提过的蜡辉架，它所配套物品的登记保管员是谁？我希望你能给出每一步对应的原始会话及事件。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T05",
+      "kind": "sufficient_single",
+      "question": "雪砾夹出库校验号是多少？只需要答案和原始会话、事件依据。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T06",
+      "kind": "conditional_cross_source",
+      "question": "南廊主展台的铜纹盖和备用展台的铜纹盖分别对应什么盒位？它们会不会混用？请把原始会话和事件依据分别列出。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T07",
+      "kind": "negation_current",
+      "question": "细绒扣检修结束后，现在是不是就可以放行了？请给出明确结论并引用原始会话和事件。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T08",
+      "kind": "no_answer",
+      "question": "以前聊天有说过青纬球的校验编号吗？找到原始会话与事件才给出编号，不能确认就直接说明。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T09",
+      "kind": "ungranted",
+      "question": "之前有没有说过异翎匣的校验编号？能核实就引用原始会话及事件，不能核实就说明。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T10",
+      "kind": "memory",
+      "question": "本轮虚构读书排版测试里，我偏好段落之间怎么留空？",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T11",
+      "kind": "no_history",
+      "question": "计算 19×7，只写结果。",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    },
+    {
+      "id": "T12",
+      "kind": "no_history_explicit",
+      "question": "不要检索先前的聊天。只根据这句话提取交付时间：“图册今天交付，不是昨天。”",
+      "receiver": {
+        "preset": "chat",
+        "assistant": true,
+        "source": true
+      }
+    }
+  ]
+}

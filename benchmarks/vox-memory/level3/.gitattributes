@@ -1,0 +1,7 @@
+# Frozen input and protocol hashes are over exact UTF-8 bytes (mixed LF/CRLF).
+*.json -text
+*.jsonl -text
+*.mjs -text
+*.md -text
+*.patch -text
+*.fixture -text

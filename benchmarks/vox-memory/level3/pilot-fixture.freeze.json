@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "normalization": "Exact UTF-8 bytes, no BOM (native Chat configuration frozen with CRLF for fixture; gold LF)",
+  "count": 8,
+  "hashes": {
+    "pilot-fixture.json": "a9e33b6347b6bbdeae8bcf4b8261fd845d98fbc64a4b70fbf1f345e80f484826",
+    "pilot-fixture.gold.json": "581eafe93552447a6ab60c32c63cb8d6d2fd5fda145bf62279f28dab8bae52a2"
+  }
+}
